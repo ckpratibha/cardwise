@@ -1,0 +1,37 @@
+# Git & IDE
+.git
+.gitignore
+.vscode
+.idea
+
+# Local environment & secrets (NEVER bake into image)
+.env
+.env.*
+!.env.example
+backend/.cardwise_jwt.key
+backend/.cardwise_secret.key
+*.key
+
+# Local databases, backups & staged uploads
+backend/creditcard.db
+backend/creditcard.db-*
+backend/*.bak
+backend/pending_uploads/
+*.pdf
+
+# Python caches & tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Frontend build artifacts & deps (built cleanly inside Docker stage 1)
+frontend/node_modules/
+frontend/dist/
+
+# Misc
+sample_statements/
+infra/
+DEPLOYMENT.md
+AGENTS.md

@@ -1,0 +1,58 @@
+# =============================================================================
+# Render Blueprint — CardWise Multi-Tenant SaaS (Docker + Managed PostgreSQL)
+# Deploy via: https://dashboard.render.com/blueprints
+# =============================================================================
+
+databases:
+  - name: cardwise-db
+    plan: starter
+    databaseName: cardwise
+    user: cardwise
+
+services:
+  - type: web
+    name: cardwise-app
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: lax
+      - key: BILLING_ENFORCE_LIMITS
+        value: "true"
+      - key: FREE_PLAN_MAX_CARDS
+        value: "5"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: cardwise-db
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: INBOUND_WEBHOOK_SECRET
+        generateValue: true
+      # Set these manually in Render Dashboard after first blueprint import:
+      - key: CARDWISE_SECRET_KEY
+        sync: false
+      - key: APP_BASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: INBOUND_EMAIL_DOMAIN
+        value: import.cardwise.ae
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_PRICE_ID_MONTHLY
+        sync: false
+      - key: STRIPE_PRICE_ID_YEARLY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM_ADDRESS
+        value: CardWise <noreply@cardwise.ae>

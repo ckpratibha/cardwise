@@ -1,0 +1,31 @@
+# CardWise local secrets, databases, backups & staged statement PDFs (NEVER commit)
+backend/.cardwise_secret.key
+backend/.cardwise_jwt.key
+backend/creditcard.db
+backend/creditcard.db-*
+backend/*.bak
+backend/pending_uploads/
+*.key
+*.db
+*.sqlite
+*.sqlite3
+*.bak
+*.pdf
+.env
+.env.*
+!.env.example
+
+# Large local offline video exports (embedded 6.5MB WebM in frontend/public/tutorials/ IS tracked)
+docs/*.mp4
+
+# Python, Node & OS artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+frontend/node_modules/
+frontend/dist/
+.DS_Store
+Thumbs.db
+*.log
