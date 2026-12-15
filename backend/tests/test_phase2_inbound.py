@@ -187,6 +187,84 @@ class TestPhase2InboundAndCalendar(unittest.TestCase):
         new_cal_path = "/" + rot["calendar_feed_url"].split("://", 1)[1].split("/", 1)[1]
         self.assertEqual(anon.get(new_cal_path).status_code, 200)
 
+    def test_03_postmark_plus_prefix_and_gmail_forwarding_verification_relay(self):
+        from unittest.mock import patch
+        from app import config as app_config
+
+        user = self._register_user("p2_postmark@example.com", "Phase2PassPM!", "PM User")
+        anon = TestClient(app)
+
+        orig_domain = app_config.INBOUND_EMAIL_DOMAIN
+        orig_prefix = app_config.INBOUND_EMAIL_PREFIX
+        try:
+            app_config.INBOUND_EMAIL_DOMAIN = "inbound.postmarkapp.com"
+            app_config.INBOUND_EMAIL_PREFIX = "pmhash998877"
+
+            st = user.get("/api/inbound/status").json()
+            fwd = st["forwarding_address"]
+            self.assertTrue(fwd.startswith("pmhash998877+u-"), fwd)
+            self.assertTrue(fwd.endswith("@inbound.postmarkapp.com"), fwd)
+
+            # 1. Postmark sends Gmail Forwarding Confirmation email (no PDF attachment) using ?secret= query param
+            gmail_verify_payload = {
+                "OriginalRecipient": fwd,
+                "MailboxHash": fwd.split("+", 1)[1].split("@", 1)[0],
+                "From": "Gmail Team <forwarding-noreply@google.com>",
+                "Subject": "Gmail Forwarding Confirmation - Receive Mail from user@gmail.com",
+                "TextBody": (
+                    "Confirmation code: 482910537\n"
+                    "Please click the link below to confirm the request:\n"
+                    "https://mail-settings.google.com/mail/vf-abc123XYZ-999\n"
+                ),
+                "Attachments": [],
+            }
+            captured = {}
+
+            def fake_relay(**kwargs):
+                captured.update(kwargs)
+                return True, "smtp"
+
+            with patch("app.routers.inbound.send_forwarding_verification_email", side_effect=fake_relay):
+                r_ver = anon.post(
+                    f"/api/inbound/email?secret={INBOUND_WEBHOOK_SECRET}",
+                    json=gmail_verify_payload,
+                )
+
+            self.assertEqual(r_ver.status_code, 200, r_ver.text)
+            body = r_ver.json()
+            self.assertEqual(body["verification_relay"]["action"], "forwarding_verification_relayed")
+            self.assertTrue(body["verification_relay"]["delivered"])
+            self.assertEqual(captured["to_email"], "p2_postmark@example.com")
+            self.assertEqual(captured["confirmation_code"], "482910537")
+            self.assertEqual(
+                captured["verification_url"],
+                "https://mail-settings.google.com/mail/vf-abc123XYZ-999",
+            )
+
+            # 2. Postmark delivers a real CSV statement via +mailbox hash
+            r_stmt = anon.post(
+                f"/api/inbound/email?secret={INBOUND_WEBHOOK_SECRET}",
+                json={
+                    "OriginalRecipient": fwd,
+                    "MailboxHash": fwd.split("+", 1)[1].split("@", 1)[0],
+                    "From": "estatement@adcb.com",
+                    "Subject": "ADCB Credit Card Statement",
+                    "MessageID": "pm-plus-001",
+                    "Attachments": [
+                        {
+                            "Name": "ADCB_Plus.csv",
+                            "Content": base64.b64encode(SAMPLE_CSV).decode("ascii"),
+                            "ContentType": "text/csv",
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(r_stmt.status_code, 200, r_stmt.text)
+            self.assertEqual(r_stmt.json()["staged_count"], 1)
+        finally:
+            app_config.INBOUND_EMAIL_DOMAIN = orig_domain
+            app_config.INBOUND_EMAIL_PREFIX = orig_prefix
+
 
 if __name__ == "__main__":
     unittest.main()

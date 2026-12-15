@@ -81,6 +81,8 @@ DEFAULT_OWNER_EMAIL = os.environ.get("CARDWISE_OWNER_EMAIL", "deepakpr91@gmail.c
 
 # Phase 2 — Inbound Email Forwarding & Private Calendar Feed
 INBOUND_EMAIL_DOMAIN = os.environ.get("INBOUND_EMAIL_DOMAIN", "import.cardwise.ae").strip().lower()
+# Optional local-part prefix for providers like Postmark Free Inbound (`<hash>+u-<token>@inbound.postmarkapp.com`)
+INBOUND_EMAIL_PREFIX = os.environ.get("INBOUND_EMAIL_PREFIX", "").strip()
 INBOUND_WEBHOOK_SECRET = os.environ.get("INBOUND_WEBHOOK_SECRET", "").strip() or (
     "" if IS_PRODUCTION else "dev-inbound-secret-change-in-prod"
 )

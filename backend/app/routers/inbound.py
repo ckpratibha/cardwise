@@ -28,13 +28,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
+from .. import config
 from ..auth import get_current_user
 from ..config import (
-    INBOUND_EMAIL_DOMAIN,
     INBOUND_WEBHOOK_SECRET,
     MAX_INBOUND_ATTACHMENT_BYTES,
 )
 from ..database import get_db
+from ..mailer import send_forwarding_verification_email
 from ..models import CreditCard, PendingStatement, User
 from ..routers.cards import compute_next_due_date
 from ..routers.statements import (
@@ -71,13 +72,26 @@ UAE_GMAIL_FILTER_QUERY = (
     "has:attachment filename:pdf"
 )
 
-FORWARDING_TOKEN_RE = re.compile(r"\bu-([a-f0-9]{8,64})@", re.IGNORECASE)
+FORWARDING_TOKEN_RE = re.compile(r"(?:^|[\s<+])u-([a-f0-9]{8,64})(?:@|$|\s|>)", re.IGNORECASE)
+GMAIL_VERIFY_URL_RE = re.compile(r"https://mail-settings\.google\.com/mail/vf-[^\s\"'<>]+", re.IGNORECASE)
+CONFIRMATION_CODE_RE = re.compile(r"confirmation\s+code\s*[:#-]?\s*(\d{6,12})", re.IGNORECASE)
 
 
 def _format_forwarding_address(token: Optional[str]) -> Optional[str]:
     if not token:
         return None
-    return f"u-{token}@{INBOUND_EMAIL_DOMAIN}"
+    prefix = (config.INBOUND_EMAIL_PREFIX or "").strip()
+    domain = (config.INBOUND_EMAIL_DOMAIN or "import.cardwise.ae").strip().lower()
+    if prefix:
+        return f"{prefix}+u-{token}@{domain}"
+    return f"u-{token}@{domain}"
+
+
+def _resolve_public_base_url(request: Request) -> str:
+    app_base = (config.APP_BASE_URL or "").strip().rstrip("/")
+    if app_base and not app_base.startswith("http://127.0.0.1") and not app_base.startswith("http://localhost"):
+        return app_base
+    return str(request.base_url).rstrip("/")
 
 
 def _derive_calendar_token(user: User) -> str:
@@ -271,7 +285,7 @@ def _stage_attachment_for_user(
 
 async def _parse_inbound_request(
     request: Request,
-) -> Tuple[str, str, str, str, Optional[str], List[Tuple[str, bytes]]]:
+) -> Tuple[str, str, str, str, Optional[str], List[Tuple[str, bytes]], str]:
     """Normalize Postmark JSON, Cloudflare JSON, or Mailgun/SendGrid multipart payloads."""
     content_type = (request.headers.get("content-type") or "").lower()
     attachments: List[Tuple[str, bytes]] = []
@@ -281,21 +295,33 @@ async def _parse_inbound_request(
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
-        # Postmark uses PascalCase; Cloudflare/custom uses lowercase
+        # Postmark uses PascalCase (and sets MailboxHash for `+` addressing); Cloudflare/custom uses lowercase
         to_parts = []
-        for k in ("OriginalRecipient", "To", "to", "recipient", "DeliveredTo"):
+        for k in ("OriginalRecipient", "To", "to", "recipient", "DeliveredTo", "MailboxHash", "mailbox_hash"):
             if body.get(k):
                 to_parts.append(str(body[k]))
         for list_key in ("ToFull", "CcFull"):
             for item in body.get(list_key) or []:
-                if isinstance(item, dict) and item.get("Email"):
-                    to_parts.append(str(item["Email"]))
+                if isinstance(item, dict):
+                    if item.get("Email"):
+                        to_parts.append(str(item["Email"]))
+                    if item.get("MailboxHash"):
+                        to_parts.append(str(item["MailboxHash"]))
         recipients = " ".join(to_parts)
 
         sender = str(body.get("From") or body.get("from") or body.get("sender") or "")
         subject = str(body.get("Subject") or body.get("subject") or "")
         email_date = str(body.get("Date") or body.get("date") or datetime.now(timezone.utc).strftime("%d %b %Y"))
         message_id = body.get("MessageID") or body.get("message_id") or body.get("Message-Id")
+        text_body = str(
+            body.get("TextBody")
+            or body.get("StrippedTextReply")
+            or body.get("text")
+            or body.get("body_plain")
+            or body.get("HtmlBody")
+            or body.get("html")
+            or ""
+        )
 
         raw_atts = body.get("Attachments") or body.get("attachments") or []
         for att in raw_atts:
@@ -311,7 +337,7 @@ async def _parse_inbound_request(
                 continue
             attachments.append((fname, raw_bytes))
 
-        return recipients, sender, subject, email_date, str(message_id) if message_id else None, attachments
+        return recipients, sender, subject, email_date, str(message_id) if message_id else None, attachments, text_body
 
     if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
         form = await request.form()
@@ -322,15 +348,58 @@ async def _parse_inbound_request(
         subject = str(form.get("subject") or form.get("Subject") or "")
         email_date = str(form.get("Date") or form.get("date") or datetime.now(timezone.utc).strftime("%d %b %Y"))
         message_id = form.get("Message-Id") or form.get("message_id") or form.get("MessageID")
+        text_body = str(form.get("body-plain") or form.get("text") or form.get("html") or "")
 
         for _field_name, value in form.multi_items():
             if hasattr(value, "filename") and hasattr(value, "read") and value.filename:
                 data = await value.read()
                 attachments.append((str(value.filename), data))
 
-        return recipients, sender, subject, email_date, str(message_id) if message_id else None, attachments
+        return recipients, sender, subject, email_date, str(message_id) if message_id else None, attachments, text_body
 
     raise HTTPException(status_code=415, detail="Unsupported Content-Type for inbound email webhook.")
+
+
+def _maybe_relay_forwarding_verification(
+    user: User, sender: str, subject: str, text_body: str
+) -> Optional[Dict[str, Any]]:
+    """
+    Detect Gmail / Outlook auto-forwarding verification emails (sent with no PDF attachments)
+    and automatically relay the confirmation code & link to the user's CardWise email.
+    """
+    sender_low = (sender or "").lower()
+    subj_low = (subject or "").lower()
+    body_str = text_body or ""
+
+    verify_url_match = GMAIL_VERIFY_URL_RE.search(body_str)
+    code_match = CONFIRMATION_CODE_RE.search(body_str)
+
+    is_verification_email = bool(verify_url_match) or (
+        "forwarding-noreply@google.com" in sender_low
+        or ("forwarding" in subj_low and ("confirm" in subj_low or "verif" in subj_low))
+    )
+    if not is_verification_email:
+        return None
+
+    verify_url = verify_url_match.group(0).rstrip(".,;)]") if verify_url_match else ""
+    confirm_code = code_match.group(1) if code_match else ""
+    excerpt = body_str.strip()[:600]
+
+    delivered, provider = send_forwarding_verification_email(
+        to_email=user.email,
+        full_name=user.full_name or "",
+        original_subject=subject or "Forwarding Confirmation",
+        verification_url=verify_url,
+        confirmation_code=confirm_code,
+        raw_excerpt=excerpt,
+    )
+    return {
+        "action": "forwarding_verification_relayed",
+        "delivered": delivered,
+        "provider": provider,
+        "has_verification_url": bool(verify_url),
+        "has_confirmation_code": bool(confirm_code),
+    }
 
 
 @router.post("/api/inbound/email")
@@ -340,7 +409,7 @@ async def receive_inbound_email(
 ):
     """Receive forwarded bank statement emails from Postmark / Cloudflare Email Workers / Mailgun."""
     _verify_webhook_secret(request)
-    recipients, sender, subject, email_date, message_id, attachments = await _parse_inbound_request(request)
+    recipients, sender, subject, email_date, message_id, attachments, text_body = await _parse_inbound_request(request)
 
     token = _extract_token_from_recipients(recipients)
     if not token:
@@ -353,6 +422,17 @@ async def receive_inbound_email(
     )
     if not user:
         raise HTTPException(status_code=404, detail="Unknown forwarding recipient.")
+
+    if not attachments:
+        relayed = _maybe_relay_forwarding_verification(user, sender, subject, text_body)
+        if relayed:
+            return {
+                "status": "ok",
+                "attachments_received": 0,
+                "staged_count": 0,
+                "verification_relay": relayed,
+                "results": [],
+            }
 
     results: List[Dict[str, Any]] = []
     for fname, raw_bytes in attachments:
@@ -395,7 +475,7 @@ def get_inbound_status(
         db.commit()
         db.refresh(current_user)
 
-    base_url = str(request.base_url).rstrip("/")
+    base_url = _resolve_public_base_url(request)
     cal_token = _derive_calendar_token(current_user)
     cal_url = f"{base_url}/api/calendar/{cal_token}.ics"
 
@@ -409,7 +489,7 @@ def get_inbound_status(
 
     return {
         "forwarding_address": _format_forwarding_address(current_user.forwarding_token),
-        "inbound_domain": INBOUND_EMAIL_DOMAIN,
+        "inbound_domain": config.INBOUND_EMAIL_DOMAIN,
         "gmail_filter_query": UAE_GMAIL_FILTER_QUERY,
         "calendar_feed_url": cal_url,
         "waiting_count": len(waiting),
@@ -429,7 +509,7 @@ def rotate_forwarding_address(
     db.commit()
     db.refresh(current_user)
 
-    base_url = str(request.base_url).rstrip("/")
+    base_url = _resolve_public_base_url(request)
     cal_token = _derive_calendar_token(current_user)
     return {
         "status": "success",
