@@ -45,16 +45,21 @@ class TestPasswordResetFlow(unittest.TestCase):
     def setUp(self):
         reset_rate_limits()
         self._orig_prod = config.IS_PRODUCTION
+        self._orig_brevo = config.BREVO_API_KEY
         self._orig_resend = config.RESEND_API_KEY
         self._orig_smtp = config.SMTP_HOST
+        self._orig_from = config.MAIL_FROM_ADDRESS
 
     def tearDown(self):
         config.IS_PRODUCTION = self._orig_prod
+        config.BREVO_API_KEY = self._orig_brevo
         config.RESEND_API_KEY = self._orig_resend
         config.SMTP_HOST = self._orig_smtp
+        config.MAIL_FROM_ADDRESS = self._orig_from
 
     def test_forgot_reset_single_use_and_hashed_storage(self):
         config.IS_PRODUCTION = False
+        config.BREVO_API_KEY = ""
         config.RESEND_API_KEY = ""
         config.SMTP_HOST = ""
 
@@ -184,6 +189,37 @@ class TestPasswordResetFlow(unittest.TestCase):
             json={"token": raw_tok2, "new_password": "ExpiredTry999!"},
         )
         self.assertEqual(exp_resp.status_code, 400)
+
+    def test_brevo_https_api_delivery(self):
+        client = TestClient(app)
+        reg = client.post(
+            "/api/auth/register",
+            json={
+                "email": "brevo_user@cardwise.ae",
+                "password": "BrevoPassword123!",
+                "full_name": "Brevo Tester",
+            },
+        )
+        self.assertEqual(reg.status_code, 201, reg.text)
+
+        config.IS_PRODUCTION = True
+        config.BREVO_API_KEY = "xkeysib-test-key"
+        config.RESEND_API_KEY = ""
+        config.MAIL_FROM_ADDRESS = "CardWise <cardwise.demo@gmail.com>"
+
+        fake_resp = MagicMock()
+        fake_resp.status_code = 201
+        with patch("app.mailer.httpx.post", return_value=fake_resp) as mock_post:
+            resp = client.post("/api/auth/forgot-password", json={"email": "brevo_user@cardwise.ae"})
+            self.assertEqual(resp.status_code, 200)
+            self.assertNotIn("dev_reset_url", resp.json())
+            mock_post.assert_called_once()
+            self.assertEqual(mock_post.call_args.args[0], "https://api.brevo.com/v3/smtp/email")
+            self.assertEqual(mock_post.call_args.kwargs["headers"]["api-key"], "xkeysib-test-key")
+            payload = mock_post.call_args.kwargs["json"]
+            self.assertEqual(payload["sender"], {"name": "CardWise", "email": "cardwise.demo@gmail.com"})
+            self.assertEqual(payload["to"], [{"email": "brevo_user@cardwise.ae"}])
+            self.assertIn("reset_token=", payload["textContent"])
 
 
 if __name__ == "__main__":

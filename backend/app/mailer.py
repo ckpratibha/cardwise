@@ -8,6 +8,7 @@ Supports:
 """
 
 from email.message import EmailMessage
+from email.utils import parseaddr
 import logging
 import smtplib
 from typing import Tuple
@@ -29,7 +30,43 @@ def send_transactional_email(
     Send a transactional email via Resend HTTP API or standard SMTP (Gmail / Outlook / custom).
     Returns `(delivered, provider)`. Never raises unhandled exceptions.
     """
-    # Provider 1: Resend HTTP API
+    # Provider 1: Brevo Transactional Email HTTP API (HTTPS 443 — works on Railway Free/Trial & with free Gmail sender!)
+    if config.BREVO_API_KEY:
+        try:
+            from_name, from_email = parseaddr(config.MAIL_FROM_ADDRESS)
+            if not from_email:
+                from_email = config.MAIL_FROM_ADDRESS.strip()
+            sender_obj = {"email": from_email}
+            if from_name:
+                sender_obj["name"] = from_name
+            else:
+                sender_obj["name"] = "CardWise"
+
+            resp = httpx.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={
+                    "api-key": config.BREVO_API_KEY,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                json={
+                    "sender": sender_obj,
+                    "to": [{"email": to_email}],
+                    "subject": subject,
+                    "textContent": text_body,
+                    "htmlContent": html_body,
+                },
+                timeout=12.0,
+            )
+            if 200 <= resp.status_code < 300:
+                return True, "brevo"
+            logger.error("Brevo email delivery failed (%s): %s", resp.status_code, resp.text[:250])
+            return False, "brevo_error"
+        except Exception as exc:
+            logger.error("Brevo request error: %s", exc)
+            return False, "brevo_error"
+
+    # Provider 2: Resend HTTP API
     if config.RESEND_API_KEY:
         try:
             resp = httpx.post(
