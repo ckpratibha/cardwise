@@ -529,4 +529,115 @@ export const api = {
     if (!res.ok) throw new Error('Failed to fetch top merchants');
     return res.json();
   },
+
+  // --- PHASE 2: SAVINGS & INSIGHTS ---
+  getSavingsInsights: async ({ cardId = null, months = 6, month = null } = {}) => {
+    const query = new URLSearchParams();
+    if (cardId) query.append('card_id', cardId);
+    if (months) query.append('months', months);
+    if (month) query.append('month', month);
+    const qs = query.toString();
+    const res = await apiFetch(`/insights/overview${qs ? '?' + qs : ''}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load Savings & Insights'));
+    return res.json();
+  },
+  updateSubscriptionOverride: async (payload) => {
+    const res = await apiFetch('/insights/subscriptions', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to save subscription preference'));
+    return res.json();
+  },
+  resetSubscriptionOverride: async (merchantKey) => {
+    const res = await apiFetch(`/insights/subscriptions/${encodeURIComponent(merchantKey)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to reset subscription override'));
+    return res.json();
+  },
+  saveSavingsTarget: async (payload) => {
+    const res = await apiFetch('/insights/savings-target', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to save savings target'));
+    return res.json();
+  },
+  deleteSavingsTarget: async () => {
+    const res = await apiFetch('/insights/savings-target', { method: 'DELETE' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to remove savings target'));
+    return res.json();
+  },
+
+  // --- PREMIUM: CASHBACK OPTIMISER & ADMIN RULES ---
+  getCashbackCatalog: async () => {
+    const res = await apiFetch('/cashback/catalog');
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load UAE card catalog'));
+    return res.json();
+  },
+  linkCardRewardProduct: async (cardId, rewardProductId) => {
+    const res = await apiFetch(`/cashback/card-links/${cardId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reward_product_id: rewardProductId ? Number(rewardProductId) : null }),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to link card product'));
+    return res.json();
+  },
+  getCashbackOverview: async (month = null) => {
+    const path = month ? `/cashback/overview?month=${encodeURIComponent(month)}` : '/cashback/overview';
+    const res = await apiFetch(path);
+    if (!res.ok) {
+      const detail = await parseErrorDetail(res, 'Failed to load Cashback Optimiser');
+      const err = new Error(detail);
+      err.status = res.status;
+      throw err;
+    }
+    return res.json();
+  },
+  recommendCardForPurchase: async (payload) => {
+    const res = await apiFetch('/cashback/recommend', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const detail = await parseErrorDetail(res, 'Failed to calculate recommendation');
+      const err = new Error(detail);
+      err.status = res.status;
+      throw err;
+    }
+    return res.json();
+  },
+  adminGetRewardProducts: async () => {
+    const res = await apiFetch('/cashback/admin/products');
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load admin reward rules'));
+    return res.json();
+  },
+  adminCreateRewardProduct: async (payload) => {
+    const res = await apiFetch('/cashback/admin/products', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to create reward product'));
+    return res.json();
+  },
+  adminUpdateRewardProduct: async (productId, payload) => {
+    const res = await apiFetch(`/cashback/admin/products/${productId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to update reward product'));
+    return res.json();
+  },
+  adminDeleteRewardProduct: async (productId) => {
+    const res = await apiFetch(`/cashback/admin/products/${productId}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to delete reward product'));
+    return res.json();
+  },
 };

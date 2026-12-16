@@ -1,0 +1,412 @@
+/**
+ * CardWise Interactive Demo — 100% Fictional UAE Financial Dataset.
+ *
+ * Completely isolated from production customer accounts and backend databases.
+ * All names, balances, card last-4 digits, transactions, EMIs, and savings
+ * examples are synthetic placeholders for interactive product exploration.
+ */
+
+function offsetIsoDate(daysFromToday) {
+  const dt = new Date();
+  dt.setDate(dt.getDate() + daysFromToday);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export const DEMO_CARDS = [
+  {
+    id: 'demo-adcb',
+    bank: 'ADCB',
+    name: 'Touchpoints Infinite (Sample)',
+    last4: '4821',
+    card_type: 'Visa',
+    gradient: 'from-blue-700 via-blue-800 to-indigo-950',
+    credit_limit: 40000,
+    statement_due_date: offsetIsoDate(4),
+    days_until_due: 4,
+    statement_total_due: 6420.5,
+    statement_min_due: 321.03,
+    statement_current_balance: 10820.5, // includes unbilled EMI principal
+    monthly_spend: 6845.2,
+  },
+  {
+    id: 'demo-enbd',
+    bank: 'Emirates NBD',
+    name: 'Skywards Signature (Sample)',
+    last4: '7392',
+    card_type: 'Visa',
+    gradient: 'from-indigo-700 via-slate-800 to-slate-950',
+    credit_limit: 30000,
+    statement_due_date: offsetIsoDate(9),
+    days_until_due: 9,
+    statement_total_due: 4185.0,
+    statement_min_due: 209.25,
+    statement_current_balance: 5810.0,
+    monthly_spend: 4320.4,
+  },
+  {
+    id: 'demo-hsbc',
+    bank: 'HSBC UAE',
+    name: 'Live+ Cashback (Sample)',
+    last4: '2156',
+    card_type: 'Mastercard',
+    gradient: 'from-slate-700 via-slate-800 to-blue-950',
+    credit_limit: 20000,
+    statement_due_date: offsetIsoDate(16),
+    days_until_due: 16,
+    statement_total_due: 2340.75,
+    statement_min_due: 117.04,
+    statement_current_balance: 2340.75,
+    monthly_spend: 2340.75,
+  },
+];
+
+export const DEMO_MONTHLY_COMPARISON = [
+  { month: 'Jul', 'demo-adcb': 5420, 'demo-enbd': 3680, 'demo-hsbc': 1890 },
+  { month: 'Aug', 'demo-adcb': 5980, 'demo-enbd': 4120, 'demo-hsbc': 2110 },
+  { month: 'Sep', 'demo-adcb': 6350, 'demo-enbd': 3890, 'demo-hsbc': 2450 },
+  { month: 'Oct', 'demo-adcb': 5790, 'demo-enbd': 4490, 'demo-hsbc': 1980 },
+  { month: 'Nov', 'demo-adcb': 6120, 'demo-enbd': 4050, 'demo-hsbc': 2190 },
+  { month: 'Dec', 'demo-adcb': 6845, 'demo-enbd': 4320, 'demo-hsbc': 2341 },
+];
+
+export const DEMO_CATEGORY_COLORS = {
+  Groceries: '#10b981',
+  'Food & Dining': '#f59e0b',
+  'Bills & Utilities': '#3b82f6',
+  'Fuel & Transport': '#06b6d4',
+  'Travel & Flights': '#8b5cf6',
+  Shopping: '#ec4899',
+  'Health & Medical': '#14b8a6',
+  Subscriptions: '#6366f1',
+  'Finance & Fees': '#f43f5e',
+};
+
+export const DEMO_MERCHANTS = [
+  {
+    id: 'm1',
+    merchant: 'Carrefour Hypermarket UAE',
+    category: 'Groceries',
+    cardId: 'demo-adcb',
+    txCount: 6,
+    amount: 1940.5,
+    lastDate: offsetIsoDate(-2),
+  },
+  {
+    id: 'm2',
+    merchant: 'DEWA — Dubai Electricity & Water',
+    category: 'Bills & Utilities',
+    cardId: 'demo-adcb',
+    txCount: 1,
+    amount: 1120.0,
+    lastDate: offsetIsoDate(-5),
+  },
+  {
+    id: 'm3',
+    merchant: 'Emirates Airlines (DXB)',
+    category: 'Travel & Flights',
+    cardId: 'demo-enbd',
+    txCount: 1,
+    amount: 1840.0,
+    lastDate: offsetIsoDate(-8),
+  },
+  {
+    id: 'm4',
+    merchant: 'Talabat UAE Food Delivery',
+    category: 'Food & Dining',
+    cardId: 'demo-hsbc',
+    txCount: 9,
+    amount: 865.4,
+    lastDate: offsetIsoDate(-1),
+  },
+  {
+    id: 'm5',
+    merchant: 'Spinneys Dubai Marina',
+    category: 'Groceries',
+    cardId: 'demo-hsbc',
+    txCount: 4,
+    amount: 712.85,
+    lastDate: offsetIsoDate(-3),
+  },
+  {
+    id: 'm6',
+    merchant: 'Noon.com Marketplace',
+    category: 'Shopping',
+    cardId: 'demo-enbd',
+    txCount: 3,
+    amount: 685.0,
+    lastDate: offsetIsoDate(-6),
+  },
+  {
+    id: 'm7',
+    merchant: 'ENOC / EPPCO Petrol Station',
+    category: 'Fuel & Transport',
+    cardId: 'demo-adcb',
+    txCount: 5,
+    amount: 645.0,
+    lastDate: offsetIsoDate(-2),
+  },
+  {
+    id: 'm8',
+    merchant: 'Amazon.ae',
+    category: 'Shopping',
+    cardId: 'demo-adcb',
+    txCount: 4,
+    amount: 548.2,
+    lastDate: offsetIsoDate(-4),
+  },
+  {
+    id: 'm9',
+    merchant: 'e& (Etisalat) Home Fiber',
+    category: 'Subscriptions',
+    cardId: 'demo-adcb',
+    txCount: 1,
+    amount: 389.0,
+    lastDate: offsetIsoDate(-7),
+  },
+  {
+    id: 'm10',
+    merchant: 'Fitness First Dubai',
+    category: 'Subscriptions',
+    cardId: 'demo-enbd',
+    txCount: 1,
+    amount: 399.0,
+    lastDate: offsetIsoDate(-10),
+  },
+  {
+    id: 'm11',
+    merchant: 'Salik Toll Auto-Topup',
+    category: 'Fuel & Transport',
+    cardId: 'demo-enbd',
+    txCount: 2,
+    amount: 200.0,
+    lastDate: offsetIsoDate(-6),
+  },
+  {
+    id: 'm12',
+    merchant: 'Aster Pharmacy Dubai',
+    category: 'Health & Medical',
+    cardId: 'demo-adcb',
+    txCount: 2,
+    amount: 318.6,
+    lastDate: offsetIsoDate(-9),
+  },
+  {
+    id: 'm13',
+    merchant: 'Paul Bakery & Restaurant',
+    category: 'Food & Dining',
+    cardId: 'demo-enbd',
+    txCount: 3,
+    amount: 362.4,
+    lastDate: offsetIsoDate(-3),
+  },
+  {
+    id: 'm14',
+    merchant: 'Careem Rides & Hala Taxi',
+    category: 'Fuel & Transport',
+    cardId: 'demo-hsbc',
+    txCount: 6,
+    amount: 274.5,
+    lastDate: offsetIsoDate(-2),
+  },
+];
+
+export const DEMO_EMIS = [
+  {
+    id: 'emi-1',
+    cardId: 'demo-adcb',
+    bank: 'ADCB',
+    cardLast4: '4821',
+    title: '0% Smart Pay — MacBook Air M3',
+    planType: 'Smart Pay',
+    currentInstallment: 4,
+    totalInstallments: 12,
+    monthlyAmount: 450.0,
+    remainingPrincipal: 3600.0,
+    interestRate: '0% APR',
+    endsLabel: 'Aug 2027',
+  },
+  {
+    id: 'emi-2',
+    cardId: 'demo-adcb',
+    bank: 'ADCB',
+    cardLast4: '4821',
+    title: 'School Term Fee — 6-Month CIP',
+    planType: 'CIP',
+    currentInstallment: 2,
+    totalInstallments: 6,
+    monthlyAmount: 850.0,
+    remainingPrincipal: 3400.0,
+    interestRate: '0% APR',
+    endsLabel: 'Apr 2027',
+  },
+  {
+    id: 'emi-3',
+    cardId: 'demo-enbd',
+    bank: 'Emirates NBD',
+    cardLast4: '7392',
+    title: 'IKEA Dubai — Easy Payment Plan (EPP)',
+    planType: 'EPP',
+    currentInstallment: 7,
+    totalInstallments: 12,
+    monthlyAmount: 325.0,
+    remainingPrincipal: 1625.0,
+    interestRate: '0% APR',
+    endsLabel: 'May 2027',
+  },
+];
+
+export const DEMO_FINANCE_CHARGES = [
+  {
+    id: 'fc-1',
+    cardId: 'demo-adcb',
+    bank: 'ADCB (*4821)',
+    label: 'Retail Finance / Interest Charge',
+    chargeType: 'Interest',
+    amount: 148.5,
+    date: offsetIsoDate(-11),
+  },
+  {
+    id: 'fc-2',
+    cardId: 'demo-adcb',
+    bank: 'ADCB (*4821)',
+    label: 'Credit Shield Plus Protection',
+    chargeType: 'Insurance Add-on',
+    amount: 64.2,
+    date: offsetIsoDate(-11),
+  },
+  {
+    id: 'fc-3',
+    cardId: 'demo-enbd',
+    bank: 'Emirates NBD (*7392)',
+    label: 'Late Payment Fee (Prior Cycle)',
+    chargeType: 'Late Fee',
+    amount: 230.0,
+    date: offsetIsoDate(-14),
+  },
+  {
+    id: 'fc-4',
+    cardId: 'demo-hsbc',
+    bank: 'HSBC UAE (*2156)',
+    label: 'Foreign Currency / DCC Processing Fee',
+    chargeType: 'FX Markup',
+    amount: 89.4,
+    date: offsetIsoDate(-7),
+  },
+  {
+    id: 'fc-5',
+    cardId: 'demo-adcb',
+    bank: 'ADCB (*4821)',
+    label: 'VAT (5%) on Bank Fees & Charges',
+    chargeType: 'VAT',
+    amount: 19.18,
+    date: offsetIsoDate(-11),
+  },
+];
+
+export const DEMO_SUBSCRIPTIONS = [
+  {
+    id: 'sub-1',
+    cardId: 'demo-adcb',
+    merchant: 'e& (Etisalat) Home Fiber',
+    cadence: 'Monthly',
+    amount: 389.0,
+    nextBilling: offsetIsoDate(12),
+    category: 'Telecom',
+  },
+  {
+    id: 'sub-2',
+    cardId: 'demo-enbd',
+    merchant: 'Fitness First Dubai',
+    cadence: 'Monthly',
+    amount: 399.0,
+    nextBilling: offsetIsoDate(6),
+    category: 'Fitness',
+  },
+  {
+    id: 'sub-3',
+    cardId: 'demo-hsbc',
+    merchant: 'Netflix UAE Standard',
+    cadence: 'Monthly',
+    amount: 56.0,
+    nextBilling: offsetIsoDate(14),
+    category: 'Streaming',
+  },
+  {
+    id: 'sub-4',
+    cardId: 'demo-hsbc',
+    merchant: 'OSN+ Streaming',
+    cadence: 'Monthly',
+    amount: 39.0,
+    nextBilling: offsetIsoDate(18),
+    category: 'Streaming',
+  },
+  {
+    id: 'sub-5',
+    cardId: 'demo-adcb',
+    merchant: 'Apple iCloud+ 2TB',
+    cadence: 'Monthly',
+    amount: 36.99,
+    nextBilling: offsetIsoDate(5),
+    category: 'Cloud Storage',
+  },
+  {
+    id: 'sub-6',
+    cardId: 'demo-hsbc',
+    merchant: 'Spotify Premium UAE',
+    cadence: 'Monthly',
+    amount: 21.99,
+    nextBilling: offsetIsoDate(21),
+    category: 'Music',
+  },
+  {
+    id: 'sub-7',
+    cardId: 'demo-hsbc',
+    merchant: 'Amazon Prime UAE',
+    cadence: 'Monthly',
+    amount: 16.0,
+    nextBilling: offsetIsoDate(19),
+    category: 'Shopping',
+  },
+];
+
+export const DEMO_SAVINGS_OPPORTUNITIES = [
+  {
+    id: 'sav-1',
+    cardIds: ['demo-adcb', 'demo-enbd'],
+    title: 'Pay Total Payment Due before the due date',
+    category: 'Avoidable Bank Charges',
+    estimatedMonthlyAed: 378.5,
+    description:
+      'In this sample statement, paying the full Total Payment Due on time avoids both retail interest (AED 148.50) and the late fee (AED 230.00). Setting 7-day calendar alerts helps prevent accidental late payments.',
+  },
+  {
+    id: 'sav-2',
+    cardIds: ['demo-adcb'],
+    title: 'Review optional Credit Shield insurance add-on',
+    category: 'Card Add-on Fee',
+    estimatedMonthlyAed: 64.2,
+    description:
+      'Many UAE cardholders are enrolled in Credit Shield by default (~0.99% of statement balance). Calling your bank to opt out if unneeded removes this recurring monthly fee.',
+  },
+  {
+    id: 'sav-3',
+    cardIds: ['demo-hsbc'],
+    title: 'Reduce foreign currency & DCC processing fees',
+    category: 'FX Markup',
+    estimatedMonthlyAed: 89.4,
+    description:
+      'Declining Dynamic Currency Conversion (paying in local currency instead of AED abroad) or using a low-FX card avoids ~3% bank processing fees seen in this sample.',
+  },
+  {
+    id: 'sav-4',
+    cardIds: ['demo-hsbc', 'demo-enbd'],
+    title: 'Audit overlapping streaming subscriptions',
+    category: 'Recurring Spend',
+    estimatedMonthlyAed: 60.99,
+    description:
+      'Sample data shows multiple active streaming subscriptions (Netflix, OSN+, Spotify). Cancelling unused services cuts recurring monthly charges automatically.',
+  },
+];

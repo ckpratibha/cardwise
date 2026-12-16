@@ -9,11 +9,15 @@ import LegalModal from './components/LegalModal';
 
 import AuthPage from './pages/AuthPage';
 import LandingPage from './pages/LandingPage';
+import DemoDashboard from './pages/DemoDashboard';
 import Dashboard from './pages/Dashboard';
+import { trackConversionEvent } from './utils/analytics';
 import Cards from './pages/Cards';
 import ImportStatement from './pages/ImportStatement';
 import Transactions from './pages/Transactions';
 import FinanceCharges from './pages/FinanceCharges';
+import SavingsInsights from './pages/SavingsInsights';
+import CashbackOptimiser from './pages/CashbackOptimiser';
 import Analytics from './pages/Analytics';
 import RulesSettings from './pages/RulesSettings';
 import {
@@ -31,9 +35,11 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (params.get('reset_token')) return 'reset';
+      if (window.location.pathname === '/demo' || params.get('demo') === '1') return 'demo';
     }
-    return 'landing'; // 'landing' | 'login' | 'register' | 'reset'
+    return 'landing'; // 'landing' | 'demo' | 'login' | 'register' | 'reset'
   });
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [initialResetToken, setInitialResetToken] = useState(() => {
     if (typeof window !== 'undefined') {
       return new URLSearchParams(window.location.search).get('reset_token') || '';
@@ -184,6 +190,35 @@ export default function App() {
     setIsAddCardOpen(true);
   };
 
+  const navigateUnauthView = useCallback((nextView) => {
+    setUnauthView(nextView);
+    if (typeof window !== 'undefined') {
+      if (window.history?.replaceState) {
+        const targetPath = nextView === 'demo' ? '/demo' : '/';
+        if (window.location.pathname !== targetPath || window.location.search.includes('demo=')) {
+          window.history.replaceState({}, '', targetPath);
+        }
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (user) {
+      document.title = 'CardWise | UAE Credit Card Dashboard';
+    } else if (unauthView === 'demo') {
+      document.title = 'Live Demo | CardWise — UAE Credit Card Statement Analyser';
+      trackConversionEvent('demo_opened', { source: 'web', oncePerSession: true });
+    } else if (unauthView === 'register') {
+      document.title = 'Create Free Account | CardWise';
+    } else if (unauthView === 'login' || unauthView === 'reset') {
+      document.title = 'Sign In | CardWise';
+    } else {
+      document.title = 'CardWise | UAE Credit Card Statement Analyser & Expense Tracker';
+    }
+  }, [user, unauthView]);
+
   if (!authChecked) {
     return (
       <div className="min-h-screen bg-[#0b0f19] text-slate-300 flex items-center justify-center">
@@ -196,11 +231,21 @@ export default function App() {
   }
 
   if (!user) {
+    if (unauthView === 'demo' && !initialResetToken) {
+      return (
+        <DemoDashboard
+          onBackToHome={() => navigateUnauthView('landing')}
+          onStartFree={() => navigateUnauthView('register')}
+          onSignIn={() => navigateUnauthView('login')}
+        />
+      );
+    }
     if (unauthView === 'landing' && !initialResetToken) {
       return (
         <LandingPage
-          onSignIn={() => setUnauthView('login')}
-          onGetStarted={() => setUnauthView('register')}
+          onSignIn={() => navigateUnauthView('login')}
+          onGetStarted={() => navigateUnauthView('register')}
+          onExploreDemo={() => navigateUnauthView('demo')}
         />
       );
     }
@@ -210,7 +255,7 @@ export default function App() {
         initialResetToken={initialResetToken}
         onBackToHome={() => {
           setInitialResetToken('');
-          setUnauthView('landing');
+          navigateUnauthView('landing');
         }}
         onAuthenticated={(authedUser) => {
           setInitialResetToken('');
@@ -222,16 +267,30 @@ export default function App() {
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-950 text-slate-100 font-sans">
-      {/* Left Sidebar */}
+      {/* Left Sidebar (Desktop static + Mobile slide-over drawer) */}
       <Sidebar
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={(tab) => {
+          setActiveTab(tab);
+          setMobileSidebarOpen(false);
+        }}
         pendingCount={pendingCount}
         user={user}
-        onOpenAccount={() => setIsAccountModalOpen(true)}
-        onOpenPricing={() => setIsPricingModalOpen(true)}
-        onOpenLegal={(t) => setLegalModalTab(t)}
+        onOpenAccount={() => {
+          setMobileSidebarOpen(false);
+          setIsAccountModalOpen(true);
+        }}
+        onOpenPricing={() => {
+          setMobileSidebarOpen(false);
+          setIsPricingModalOpen(true);
+        }}
+        onOpenLegal={(t) => {
+          setMobileSidebarOpen(false);
+          setLegalModalTab(t);
+        }}
         onSignOut={handleSignOut}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
       />
 
       {/* Main Content Area */}
@@ -246,6 +305,7 @@ export default function App() {
             setEditingCard(null);
             setIsAddCardOpen(true);
           }}
+          onToggleMobileMenu={() => setMobileSidebarOpen((v) => !v)}
           activeTab={activeTab}
           reminders={upcomingReminders}
           reminderDays={reminderDays}
@@ -256,7 +316,7 @@ export default function App() {
         />
 
         {/* Page Content Body */}
-        <main className="flex-1 overflow-y-auto p-6 md:p-8 bg-[#0b0f19]">
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 md:p-8 bg-[#0b0f19]">
           {activeTab === 'dashboard' && (
             <Dashboard
               cards={cards}
@@ -321,6 +381,21 @@ export default function App() {
               selectedCardId={selectedCardId}
               setSelectedCardId={setSelectedCardId}
               onEditCard={handleEditCard}
+            />
+          )}
+
+          {activeTab === 'insights' && (
+            <SavingsInsights
+              selectedCardId={selectedCardId}
+              onOpenImport={() => setActiveTab('import')}
+            />
+          )}
+
+          {activeTab === 'cashback' && (
+            <CashbackOptimiser
+              user={user}
+              onOpenPricing={() => setIsPricingModalOpen(true)}
+              onCardsUpdated={loadInitialData}
             />
           )}
 

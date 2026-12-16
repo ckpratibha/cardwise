@@ -34,10 +34,10 @@ export default function LegalModal({ isOpen, onClose, initialTab = 'privacy' }) 
         </div>
 
         {/* Tabs */}
-        <div className="px-6 pt-4 flex items-center gap-2 border-b border-slate-800 pb-3">
+        <div className="px-6 pt-4 flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
           {[
             { id: 'privacy', label: 'Privacy Policy (UAE PDPL)', icon: ShieldCheck },
-            { id: 'security', label: 'Security & Zero-PDF Storage', icon: Lock },
+            { id: 'security', label: 'Security & PDF Handling', icon: Lock },
             { id: 'terms', label: 'Terms of Service', icon: FileText },
           ].map((item) => {
             const Icon = item.icon;
@@ -47,7 +47,7 @@ export default function LegalModal({ isOpen, onClose, initialTab = 'privacy' }) 
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                   active
                     ? 'bg-blue-600 text-white shadow'
                     : 'bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800'
@@ -77,10 +77,10 @@ export default function LegalModal({ isOpen, onClose, initialTab = 'privacy' }) 
 
               <h3 className="text-sm font-bold text-white">2. How Your Statements Are Processed</h3>
               <p>
-                Uploaded, auto-forwarded, or read-only IMAP synced PDF statements are decrypted solely to extract
-                structured transactions, installment plans, finance charges, and due dates into your private Review Queue.
-                Once you commit or dismiss a statement, the raw PDF file is overwritten with random bytes and permanently
-                deleted from disk.
+                Manually uploaded PDF, CSV, and Excel statements are parsed directly in server memory and are never
+                written to disk. Auto-forwarded or read-only IMAP synced PDF statements are temporarily staged in your
+                private Review Queue solely so you can unlock and verify them; once you commit or dismiss a statement
+                (or delete your account), the raw PDF file is overwritten with random bytes and permanently deleted from disk.
               </p>
 
               <h3 className="text-sm font-bold text-white">3. Your Rights Under UAE PDPL</h3>
@@ -116,7 +116,7 @@ export default function LegalModal({ isOpen, onClose, initialTab = 'privacy' }) 
                 </li>
                 <li>
                   <strong className="text-slate-200">Authenticated Secret Encryption:</strong> Optional saved PDF
-                  passwords and IMAP App Passwords are encrypted at rest with Fernet (AES-CBC + HMAC-SHA256) and are
+                  passwords and IMAP App Passwords are encrypted at rest with Fernet (AES-128-CBC + HMAC-SHA256) and are
                   never returned in API responses or JSON exports.
                 </li>
                 <li>
@@ -155,9 +155,9 @@ export default function LegalModal({ isOpen, onClose, initialTab = 'privacy' }) 
 
               <h3 className="text-sm font-bold text-white">3. Subscriptions &amp; Cancellation</h3>
               <p>
-                Free accounts include up to 2 active credit cards. CardWise Pro subscriptions renew automatically until
-                canceled via the Billing Portal; canceling stops future renewals immediately while preserving access
-                through the end of the billing period.
+                Free accounts include up to 5 active credit cards. CardWise Pro subscriptions (AED 15/month or AED
+                100/year) renew automatically until canceled via the Stripe Customer Billing Portal; canceling stops
+                future renewals immediately while preserving access through the end of the billing period.
               </p>
             </>
           )}

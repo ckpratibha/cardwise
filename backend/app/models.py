@@ -34,6 +34,7 @@ class User(Base):
     stripe_subscription_id = Column(String(100), nullable=True, index=True)
     plan_expires_at = Column(DateTime, nullable=True)
     reminder_days_before = Column(Integer, default=7, nullable=False)
+    is_admin = Column(Boolean, default=False, nullable=False)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -66,9 +67,11 @@ class CreditCard(Base):
     statement_total_due = Column(Float, nullable=True)  # Total payment due (to avoid finance charges)
     statement_min_due = Column(Float, nullable=True)  # Minimum payment due from latest statement
     statement_current_balance = Column(Float, nullable=True)  # Total outstanding/current balance (incl. installment principal)
+    reward_product_id = Column(Integer, ForeignKey("uae_reward_products.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", back_populates="cards")
+    reward_product = relationship("UAERewardProduct")
     transactions = relationship("Transaction", back_populates="card", cascade="all, delete-orphan")
     statements = relationship("StatementImport", back_populates="card", cascade="all, delete-orphan")
     pending_statements = relationship("PendingStatement", back_populates="card")
@@ -230,4 +233,128 @@ class PasswordResetToken(Base):
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ConversionEvent(Base):
+    """
+    Privacy-conscious conversion funnel telemetry.
+    Structurally incapable of storing PII, user IDs, emails, IP addresses,
+    filenames, PDF passwords, merchant descriptions, or financial amounts.
+    """
+    __tablename__ = "conversion_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_name = Column(String(50), nullable=False, index=True)
+    source = Column(String(50), nullable=False, default="web")
+    plan_interval = Column(String(20), nullable=True)
+    viewport_bucket = Column(String(20), nullable=True)
+    session_hash = Column(String(64), nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class SubscriptionOverride(Base):
+    """
+    User confirmation, dismissal, or correction for detected recurring subscriptions.
+    Strictly tenant-isolated by user_id.
+    """
+    __tablename__ = "subscription_overrides"
+    __table_args__ = (
+        UniqueConstraint("user_id", "merchant_key", name="uq_sub_override_user_merchant"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    merchant_key = Column(String(120), nullable=False, index=True)
+    display_name = Column(String(180), nullable=True)
+    status = Column(String(20), nullable=False, default="confirmed")  # confirmed | dismissed
+    cadence = Column(String(20), nullable=True)  # monthly | quarterly | annual
+    expected_amount = Column(Float, nullable=True)
+    category_name = Column(String(100), nullable=True)
+    notes = Column(Text, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class UserSavingsTarget(Base):
+    """
+    Per-user monthly savings target tracked across future statement imports.
+    Strictly tenant-isolated by user_id.
+    """
+    __tablename__ = "user_savings_targets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    monthly_target_aed = Column(Float, nullable=False)
+    baseline_monthly_spend_aed = Column(Float, nullable=False)
+    start_month = Column(String(7), nullable=False)  # YYYY-MM
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class UAERewardProduct(Base):
+    """
+    Maintainable database of UAE credit card reward products & issuer terms.
+    Only products with `verification_status == 'verified'`, an `official_source_url`,
+    and `last_verified_date` may be activated (`is_active == True`).
+    Commercial referral fields are strictly isolated from recommendation rankings.
+    """
+    __tablename__ = "uae_reward_products"
+
+    id = Column(Integer, primary_key=True, index=True)
+    slug = Column(String(120), unique=True, index=True, nullable=False)
+    bank = Column(String(100), nullable=False, index=True)
+    product_name = Column(String(180), nullable=False)
+    reward_type = Column(String(30), nullable=False, default="cashback")  # cashback | points | miles
+    base_domestic_rate_pct = Column(Float, nullable=False, default=0.0)
+    base_international_rate_pct = Column(Float, nullable=False, default=0.0)
+    below_min_spend_rate_pct = Column(Float, nullable=False, default=0.0)
+    min_monthly_spend_aed = Column(Float, nullable=False, default=0.0)
+    monthly_cashback_cap_aed = Column(Float, nullable=True)  # None = unlimited / credit-limit cap
+    annual_fee_aed = Column(Float, nullable=False, default=0.0)
+    annual_fee_waiver_note = Column(Text, nullable=True)
+    merchant_exclusions_json = Column(Text, nullable=True)  # JSON list of excluded merchant types/keywords
+    domestic_conditions = Column(Text, nullable=True)
+    international_conditions = Column(Text, nullable=True)
+    promo_valid_from = Column(Date, nullable=True)
+    promo_valid_until = Column(Date, nullable=True)
+    official_source_url = Column(String(500), nullable=True)
+    last_verified_date = Column(Date, nullable=True)
+    verification_status = Column(String(20), nullable=False, default="draft")  # verified | draft | archived
+    is_active = Column(Boolean, nullable=False, default=False)
+    # Commercial separation fields — NEVER used in recommendation scoring or sorting
+    is_referral_partner = Column(Boolean, nullable=False, default=False)
+    referral_url = Column(String(500), nullable=True)
+    referral_disclosure = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    category_rules = relationship(
+        "UAERewardCategoryRule",
+        back_populates="product",
+        cascade="all, delete-orphan",
+        order_by="UAERewardCategoryRule.rate_pct.desc()",
+    )
+
+
+class UAERewardCategoryRule(Base):
+    """Per-category cashback/reward rate, monthly cap, scope, and MCC eligibility for a UAE card product."""
+    __tablename__ = "uae_reward_category_rules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(Integer, ForeignKey("uae_reward_products.id", ondelete="CASCADE"), nullable=False, index=True)
+    category_name = Column(String(100), nullable=False)
+    rate_pct = Column(Float, nullable=False)
+    monthly_cap_aed = Column(Float, nullable=True)  # None = subject only to product total cap
+    spend_scope = Column(String(20), nullable=False, default="both")  # both | domestic | international
+    mcc_codes_json = Column(Text, nullable=True)  # JSON list of eligible 4-digit MCC codes
+    mcc_notes = Column(Text, nullable=True)
+    merchant_keywords_json = Column(Text, nullable=True)  # Optional merchant hints (e.g. SALIK, RTA)
+    promo_valid_from = Column(Date, nullable=True)
+    promo_valid_until = Column(Date, nullable=True)
+
+    product = relationship("UAERewardProduct", back_populates="category_rules")
+
+
+
 

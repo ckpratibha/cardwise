@@ -1,0 +1,1 @@
+# CardWise domain services package

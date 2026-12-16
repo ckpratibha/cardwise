@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Allow: /demo
+Disallow: /api/
+
+Sitemap: https://cardwise-production-b72411c3.up.railway.app/sitemap.xml

@@ -29,6 +29,7 @@ from .. import config
 from ..auth import get_current_user
 from ..database import get_db
 from ..models import CreditCard, User
+from .telemetry import record_conversion_event
 
 router = APIRouter(prefix="/api/billing", tags=["Billing & Plans"])
 
@@ -59,6 +60,7 @@ PLAN_CATALOG = [
             "1-click Manual IMAP Inbox Sync (Gmail, Outlook, iCloud)",
             "Private 7-day Calendar Reminder Feed (.ics — zero OAuth)",
             "Full Installment Plans (EMI/CIP/EPP/PPP) & Finance Charges tracker",
+            "Cashback Optimiser (UAE card reward rules, cap & min-spend tracker)",
             "1-click full JSON & CSV export + priority bank parser fixes",
         ],
     },
@@ -74,6 +76,21 @@ def is_user_pro(user: User) -> bool:
         "active",
         "trialing",
     }
+
+
+def check_pro_entitlement(user: User, feature_name: str = "Cashback Optimiser") -> None:
+    """Enforce CardWise Pro entitlement for premium features when BILLING_ENFORCE_LIMITS is enabled."""
+    if not config.BILLING_ENFORCE_LIMITS:
+        return
+    if is_user_pro(user):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_402_PAYMENT_REQUIRED,
+        detail=(
+            f"{feature_name} is a CardWise Pro feature. "
+            "Upgrade to CardWise Pro (AED 15/month or AED 100/year) to unlock full cashback optimisation."
+        ),
+    )
 
 
 def check_card_limit(user: User, db: Session) -> None:
@@ -265,12 +282,15 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
         if user_id_raw:
             user = db.get(User, int(user_id_raw))
             if user:
+                was_pro = is_user_pro(user)
                 user.plan_tier = "pro"
                 user.subscription_status = "active"
                 if obj.get("customer"):
                     user.stripe_customer_id = str(obj["customer"])
                 if obj.get("subscription"):
                     user.stripe_subscription_id = str(obj["subscription"])
+                if not was_pro:
+                    record_conversion_event(db, "pro_upgrade_completed", source="server_billing")
                 db.commit()
                 return {"received": True, "action": "upgraded", "user_id": user.id}
 

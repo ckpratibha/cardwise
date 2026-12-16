@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b0f19"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#172554"/>
+    </linearGradient>
+    <linearGradient id="logo" x1="0" y1="80" x2="80" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="480" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60a5fa"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <circle cx="960" cy="140" r="240" fill="#2563eb" fill-opacity="0.14"/>
+  <circle cx="260" cy="520" r="210" fill="#6366f1" fill-opacity="0.12"/>
+  <g transform="translate(88, 92)">
+    <rect width="68" height="68" rx="16" fill="url(#logo)"/>
+    <rect x="14" y="22" width="40" height="24" rx="4" stroke="#ffffff" stroke-width="3.5"/>
+    <line x1="14" y1="30" x2="54" y2="30" stroke="#ffffff" stroke-width="3.5"/>
+    <text x="88" y="34" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="30" font-weight="700">CardWise</text>
+    <text x="88" y="60" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="500">UAE Credit Card Statement Analyser &amp; Expense Tracker</text>
+  </g>
+  <text x="88" y="280" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="60" font-weight="800">Where is your money going?</text>
+  <text x="88" y="352" fill="url(#accent)" font-family="Segoe UI, Arial, sans-serif" font-size="60" font-weight="800">Find out in seconds.</text>
+  <text x="88" y="422" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="400">Upload UAE credit card statements across 11 banks. Track AED spend,</text>
+  <text x="88" y="458" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="400">EMIs, finance charges, and payment due reminders — privately.</text>
+  <g transform="translate(88, 515)">
+    <rect width="230" height="44" rx="12" fill="#1e293b" stroke="#334155"/>
+    <text x="20" y="28" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600">Free for up to 5 cards</text>
+    <rect x="250" width="245" height="44" rx="12" fill="#1e293b" stroke="#334155"/>
+    <text x="270" y="28" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600">No bank login required</text>
+    <rect x="515" width="250" height="44" rx="12" fill="#1e293b" stroke="#334155"/>
+    <text x="535" y="28" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600">11 Verified UAE Banks</text>
+  </g>
+</svg>

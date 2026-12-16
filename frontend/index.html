@@ -2,9 +2,131 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>CardWise — Credit Card Manager</title>
+    <title>CardWise | UAE Credit Card Statement Analyser &amp; Expense Tracker</title>
+    <meta
+      name="description"
+      content="Upload your UAE credit card statements from 11 supported banks and discover where you spend, what your bank charges you in interest and fees, active EMIs, and upcoming payment dates in AED."
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#0b0f19" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="canonical" href="https://cardwise-production-b72411c3.up.railway.app/" />
+
+    <!-- Open Graph Metadata -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="CardWise" />
+    <meta property="og:locale" content="en_AE" />
+    <meta property="og:url" content="https://cardwise-production-b72411c3.up.railway.app/" />
+    <meta
+      property="og:title"
+      content="CardWise | UAE Credit Card Statement Analyser &amp; Expense Tracker"
+    />
+    <meta
+      property="og:description"
+      content="Upload your UAE credit card statements and discover where you spend, what your bank charges you, and where you could save money."
+    />
+    <meta
+      property="og:image"
+      content="https://cardwise-production-b72411c3.up.railway.app/og-cardwise.svg"
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+
+    <!-- Twitter Card Metadata -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="CardWise | UAE Credit Card Statement Analyser &amp; Expense Tracker"
+    />
+    <meta
+      name="twitter:description"
+      content="Upload your UAE credit card statements and discover where you spend, what your bank charges you, and where you could save money."
+    />
+    <meta
+      name="twitter:image"
+      content="https://cardwise-production-b72411c3.up.railway.app/og-cardwise.svg"
+    />
+
+    <!-- Structured Data (Accurate Product & FAQ Metadata) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "SoftwareApplication",
+            "name": "CardWise",
+            "applicationCategory": "FinanceApplication",
+            "operatingSystem": "Web",
+            "url": "https://cardwise-production-b72411c3.up.railway.app/",
+            "description": "UAE-focused credit card statement analyser and expense tracker supporting 11 UAE banks, AED spending categorisation, EMI tracking, finance charge audits, and payment due reminders.",
+            "areaServed": {
+              "@type": "Country",
+              "name": "United Arab Emirates"
+            },
+            "offers": [
+              {
+                "@type": "Offer",
+                "name": "Free Plan (Up to 5 Cards)",
+                "price": "0",
+                "priceCurrency": "AED"
+              },
+              {
+                "@type": "Offer",
+                "name": "CardWise Pro Monthly",
+                "price": "15",
+                "priceCurrency": "AED",
+                "billingDuration": "P1M"
+              },
+              {
+                "@type": "Offer",
+                "name": "CardWise Pro Annual",
+                "price": "100",
+                "priceCurrency": "AED",
+                "billingDuration": "P1Y"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Which UAE banks are supported?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "CardWise includes dedicated parsers for 11 UAE banks: ADCB, HSBC UAE, FAB, Emirates NBD, Emirates Islamic, Dubai Islamic Bank, Mashreq, Standard Chartered UAE, Ajman Bank, Commercial Bank of Dubai (CBD), and RAKBANK, across PDF, CSV, and Excel statements."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How does CardWise handle password-protected PDF statements?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "CardWise prompts for your PDF unlock password to parse encrypted statements. Optional saved passwords are encrypted at rest with Fernet (AES-128-CBC + HMAC-SHA256) and are never returned to your browser or exports."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How long are my uploaded PDF statements kept?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Manual uploads are parsed in memory and never stored to disk. Email-forwarded or IMAP-synced PDFs are temporarily staged in your Review Queue until you approve or dismiss them, after which they are overwritten with random bytes and deleted."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What is included in the Free plan versus CardWise Pro?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The Free plan is AED 0 forever for up to 5 active credit cards with manual PDF, CSV, and Excel imports. CardWise Pro is AED 15/month or AED 100/year for unlimited cards, automatic email forwarding, read-only IMAP sync, and a private .ics calendar reminder feed."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -19,6 +19,7 @@ from ..parsers import parse_statement, PasswordRequiredError, InvalidPasswordErr
 from ..parsers.base import compute_transaction_fingerprint
 from ..categorization.engine import CategorizationEngine
 from ..security import encrypt_secret, decrypt_secret, shred_file
+from .telemetry import record_conversion_event
 
 router = APIRouter(prefix="/api/statements", tags=["Statements"])
 
@@ -444,6 +445,16 @@ def commit_statement(
     if not request.transactions:
         raise HTTPException(status_code=400, detail="No transactions to import")
 
+    had_prior_import = (
+        db.query(StatementImport.id)
+        .filter(
+            StatementImport.user_id == current_user.id,
+            StatementImport.imported_count > 0,
+        )
+        .first()
+        is not None
+    )
+
     # Fetch existing fingerprints to avoid committing duplicates
     existing_fingerprints = set(
         f[0] for f in db.query(Transaction.hash_fingerprint).filter(
@@ -548,6 +559,9 @@ def commit_statement(
 
     db.commit()
     db.refresh(import_record)
+
+    if not had_prior_import and imported_count > 0:
+        record_conversion_event(db, "first_statement_import", source="server_import", commit=True)
 
     res = StatementImportResponse.from_orm(import_record)
     res.card_name = card.name

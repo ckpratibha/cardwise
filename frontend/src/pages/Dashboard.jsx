@@ -173,18 +173,19 @@ export default function Dashboard({
                       : 'bg-slate-900/80 border-amber-500/25'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex-1 min-w-0">
                       <button
                         type="button"
                         onClick={() => setSelectedCardId(r.cardId)}
-                        className="text-xs font-bold text-white hover:text-blue-400 transition truncate block text-left"
+                        title={`${r.bank} - ${r.cardName} (*${r.last4})`}
+                        className="w-full text-xs font-bold text-white hover:text-blue-400 transition truncate block text-left"
                       >
                         {r.bank} - {r.cardName} <span className="text-slate-400 font-mono">(*{r.last4})</span>
                       </button>
-                      <div className="flex items-center gap-1.5 mt-1">
+                      <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
                             r.daysLeft <= 0
                               ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
                               : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
@@ -192,14 +193,14 @@ export default function Dashboard({
                         >
                           {countdownText}
                         </span>
-                        <span className="text-[11px] font-mono text-slate-300">{r.dueDateFormatted}</span>
+                        <span className="text-[11px] font-mono text-slate-300 whitespace-nowrap">{r.dueDateFormatted}</span>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <span className="text-[9px] font-bold uppercase text-slate-400 block">
+                      <span className="text-[9px] font-bold uppercase text-slate-400 block whitespace-nowrap">
                         Total Payment Due
                       </span>
-                      <span className="text-sm font-mono font-black text-white">
+                      <span className="text-sm font-mono font-black text-white whitespace-nowrap">
                         AED {r.amountDue.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                       </span>
                     </div>

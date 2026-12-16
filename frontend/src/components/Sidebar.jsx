@@ -11,6 +11,9 @@ import {
   LogOut,
   UserCog,
   Crown,
+  X,
+  Sparkles,
+  Award,
 } from 'lucide-react';
 
 export default function Sidebar({
@@ -22,6 +25,8 @@ export default function Sidebar({
   onOpenPricing,
   onOpenLegal,
   onSignOut,
+  mobileOpen = false,
+  onCloseMobile = null,
 }) {
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -35,26 +40,40 @@ export default function Sidebar({
     },
     { id: 'transactions', label: 'Transactions', icon: Receipt },
     { id: 'finance', label: 'Finance & Charges', icon: Landmark },
+    { id: 'insights', label: 'Savings & Insights', icon: Sparkles },
+    { id: 'cashback', label: 'Cashback Optimiser', icon: Award, badge: 'Pro' },
     { id: 'analytics', label: 'Analytics & Trends', icon: PieChart },
     { id: 'rules', label: 'Rules & Budgets', icon: Sliders },
   ];
 
   const initial = (user?.full_name || user?.email || 'U').charAt(0).toUpperCase();
 
-  return (
-    <aside className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col justify-between shrink-0 min-h-screen">
+  const sidebarContent = (
+    <aside className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col justify-between shrink-0 h-full overflow-y-auto">
       <div>
         {/* App Logo */}
-        <div className="h-16 flex items-center px-6 gap-3 border-b border-slate-800">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/30">
-            <CreditCard className="w-5 h-5" />
+        <div className="h-16 flex items-center justify-between px-5 gap-3 border-b border-slate-800">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/30 shrink-0">
+              <CreditCard className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="font-bold text-white text-base leading-none">CardWise</h1>
+              <span className="text-[11px] text-slate-400 font-medium tracking-wide block truncate">
+                Credit Card Manager
+              </span>
+            </div>
           </div>
-          <div>
-            <h1 className="font-bold text-white text-base leading-none">CardWise</h1>
-            <span className="text-[11px] text-slate-400 font-medium tracking-wide">
-              Credit Card Manager
-            </span>
-          </div>
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Close navigation menu"
+              className="lg:hidden min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Navigation Links */}
@@ -180,5 +199,21 @@ export default function Sidebar({
         </div>
       </div>
     </aside>
+  );
+
+  return (
+    <>
+      <div className="hidden lg:flex h-full shrink-0">{sidebarContent}</div>
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
+            onClick={onCloseMobile}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 h-full">{sidebarContent}</div>
+        </div>
+      )}
+    </>
   );
 }

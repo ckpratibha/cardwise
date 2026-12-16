@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   CalendarPlus,
   AlertTriangle,
+  Menu,
 } from 'lucide-react';
 import { downloadPaymentReminderICS } from '../utils/reminders';
 
@@ -17,6 +18,7 @@ export default function Navbar({
   setSelectedCardId,
   onOpenImport,
   onOpenAddCard,
+  onToggleMobileMenu,
   activeTab,
   reminders = [],
   reminderDays = 7,
@@ -63,6 +65,8 @@ export default function Navbar({
     import: 'Import Statements',
     transactions: 'Transactions Ledger',
     finance: 'Finance, Charges & Balances',
+    insights: 'Savings & Insights',
+    cashback: 'Cashback Optimiser',
     analytics: 'Spending Analytics',
     rules: 'Categorization & Budgets',
   };
@@ -70,20 +74,30 @@ export default function Navbar({
   const urgentCount = reminders.length;
 
   return (
-    <header className="h-16 bg-slate-900/80 backdrop-blur-md border-b border-slate-800 px-6 flex items-center justify-between sticky top-0 z-40">
-      <div>
-        <h2 className="text-lg font-bold text-white tracking-tight">
+    <header className="h-16 bg-slate-900/85 backdrop-blur-md border-b border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-2 sticky top-0 z-40">
+      <div className="flex items-center gap-2 min-w-0">
+        {onToggleMobileMenu && (
+          <button
+            type="button"
+            onClick={onToggleMobileMenu}
+            aria-label="Open navigation menu"
+            className="lg:hidden inline-flex items-center justify-center min-w-[40px] min-h-[40px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition shrink-0"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+        )}
+        <h2 className="text-sm sm:text-lg font-bold text-white tracking-tight truncate">
           {pageTitles[activeTab] || 'Dashboard'}
         </h2>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         {/* Card Selector Filter */}
-        <div className="relative">
+        <div className="relative hidden md:block">
           <select
             value={selectedCardId || ''}
             onChange={(e) => setSelectedCardId(e.target.value ? Number(e.target.value) : null)}
-            className="appearance-none bg-slate-800 border border-slate-700 hover:border-slate-600 rounded-xl px-4 py-2 pr-9 text-xs font-semibold text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition shadow-sm"
+            className="appearance-none bg-slate-800 border border-slate-700 hover:border-slate-600 rounded-xl px-4 py-2 pr-9 text-xs font-semibold text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition shadow-sm max-w-[200px]"
           >
             <option value="">All Cards ({cards.length})</option>
             {cards.map((c) => (
@@ -303,19 +317,21 @@ export default function Navbar({
         {/* Quick Action: Import Statement */}
         <button
           onClick={onOpenImport}
-          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-500/20 transition active:scale-95"
+          aria-label="Import Statement"
+          className="flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-500/20 transition active:scale-95 whitespace-nowrap"
         >
-          <UploadCloud className="w-4 h-4" />
-          <span>Import Statement</span>
+          <UploadCloud className="w-4 h-4 shrink-0" />
+          <span className="hidden sm:inline">Import Statement</span>
         </button>
 
         {/* Quick Action: Add Card */}
         <button
           onClick={onOpenAddCard}
-          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition active:scale-95"
+          aria-label="Add Card"
+          className="flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition active:scale-95 whitespace-nowrap"
         >
-          <Plus className="w-4 h-4 text-blue-400" />
-          <span>Add Card</span>
+          <Plus className="w-4 h-4 text-blue-400 shrink-0" />
+          <span className="hidden sm:inline">Add Card</span>
         </button>
       </div>
     </header>

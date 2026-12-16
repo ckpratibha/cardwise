@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import LegalModal from '../components/LegalModal';
+import { trackConversionEvent } from '../utils/analytics';
 
 export default function AuthPage({
   onAuthenticated,
@@ -47,6 +48,9 @@ export default function AuthPage({
   }, [initialMode, initialResetToken]);
 
   const switchMode = (nextMode) => {
+    if (nextMode === 'register' && mode !== 'register') {
+      trackConversionEvent('registration_started', { source: 'auth_form' });
+    }
     setMode(nextMode);
     setError('');
     setInfoMessage('');

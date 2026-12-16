@@ -35,9 +35,11 @@ from ..models import (
     PasswordResetToken,
     PendingStatement,
     StatementImport,
+    SubscriptionOverride,
     Transaction,
     User,
     UserCategoryBudget,
+    UserSavingsTarget,
 )
 from ..schemas import (
     AccountDeleteRequest,
@@ -55,6 +57,7 @@ from ..security import (
     shred_file,
     verify_password,
 )
+from .telemetry import record_conversion_event
 
 router = APIRouter(tags=["Auth & Account"])
 
@@ -63,6 +66,9 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 def _serialize_user(user: User) -> UserResponse:
     fwd = f"u-{user.forwarding_token}@{INBOUND_EMAIL_DOMAIN}" if user.forwarding_token else None
+    is_admin_flag = bool(getattr(user, "is_admin", False)) or (
+        (user.email or "").strip().lower() in config.ADMIN_EMAILS
+    )
     return UserResponse(
         id=user.id,
         email=user.email,
@@ -71,6 +77,7 @@ def _serialize_user(user: User) -> UserResponse:
         plan_tier=user.plan_tier or "free",
         subscription_status=user.subscription_status or "active",
         reminder_days_before=int(user.reminder_days_before or 7),
+        is_admin=is_admin_flag,
         created_at=user.created_at,
     )
 
@@ -113,6 +120,8 @@ def register(
     db.add(user)
     db.commit()
     db.refresh(user)
+
+    record_conversion_event(db, "registration_completed", source="server_register", commit=True)
 
     set_session_cookie(response, user)
     return _serialize_user(user)
@@ -384,6 +393,8 @@ def delete_account(
     db.query(StatementImport).filter(StatementImport.user_id == current_user.id).delete(synchronize_session=False)
     db.query(CategoryRule).filter(CategoryRule.user_id == current_user.id).delete(synchronize_session=False)
     db.query(UserCategoryBudget).filter(UserCategoryBudget.user_id == current_user.id).delete(synchronize_session=False)
+    db.query(SubscriptionOverride).filter(SubscriptionOverride.user_id == current_user.id).delete(synchronize_session=False)
+    db.query(UserSavingsTarget).filter(UserSavingsTarget.user_id == current_user.id).delete(synchronize_session=False)
     db.query(Category).filter(Category.user_id == current_user.id).delete(synchronize_session=False)
     db.query(CreditCard).filter(CreditCard.user_id == current_user.id).delete(synchronize_session=False)
     db.delete(current_user)

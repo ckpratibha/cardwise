@@ -56,6 +56,7 @@ class CardResponse(BaseModel):
     statement_total_due: Optional[float] = None
     statement_min_due: Optional[float] = None
     statement_current_balance: Optional[float] = None
+    reward_product_id: Optional[int] = None
     created_at: datetime
     # Calculated fields (statement_password is intentionally NEVER returned in API responses)
     current_balance: float = 0.0
@@ -336,6 +337,7 @@ class UserResponse(BaseModel):
     plan_tier: str = "free"
     subscription_status: str = "active"
     reminder_days_before: int = 7
+    is_admin: bool = False
     created_at: datetime
 
     class Config:

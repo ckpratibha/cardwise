@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Crown, Check, Sparkles, ExternalLink, AlertCircle } from 'lucide-react';
 import { api } from '../services/api';
+import { trackConversionEvent } from '../utils/analytics';
 
 export default function PricingModal({ isOpen, onClose }) {
   const [interval, setInterval] = useState('yearly'); // 'monthly' | 'yearly'
@@ -12,6 +13,7 @@ export default function PricingModal({ isOpen, onClose }) {
   useEffect(() => {
     if (!isOpen) return;
     setError('');
+    trackConversionEvent('pricing_viewed', { source: 'pricing_modal' });
     Promise.all([
       api.getBillingPlans().catch(() => null),
       api.getBillingStatus().catch(() => null),
