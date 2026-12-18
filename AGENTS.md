@@ -17,7 +17,7 @@ This file preserves all permanent fixes, UAE bank PDF parsing behaviors, UI pref
 - **Deletion Safety**:
   - Maintain 2-step double confirmation (`DoubleConfirmModal.jsx`) for all transaction deletions and statement rollbacks.
 - **Reminders & Google Calendar**:
-  - 7-day advance payment due reminders in-app (`frontend/src/utils/reminders.js`) and on Google Calendar for `deepakpr91@gmail.com` using concise event titles (e.g., `"Ajman Payment - AED 1,922.50"`).
+  - 7-day advance payment due reminders in-app (`frontend/src/utils/reminders.js`) and on Google Calendar using concise event titles (e.g., `"Ajman Payment - AED 1,922.50"`).
 
 ## 2. UAE Bank PDF Parser Rules (`backend/app/parsers/pdf_parser.py` & `base.py`)
 Never regress any of these bank-specific rules:

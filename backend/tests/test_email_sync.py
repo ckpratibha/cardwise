@@ -104,7 +104,7 @@ class TestEmailSyncIMAP(unittest.TestCase):
                 b"%PDF-1.4\n%%EOF\n",
             ),
             b"2": _make_mime_email(
-                "CK Pratibha <ckpratibha1@gmail.com>",
+                "Sample User <sample.user@example.com>",
                 "Fwd: Ajman Bank ULTRACASH card Statement for the month of December 2026",
                 "<ajman-fwd-2@gmail.com>",
                 "CashCardStatement_2026-Dec-10.pdf",

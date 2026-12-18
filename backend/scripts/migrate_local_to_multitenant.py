@@ -7,7 +7,7 @@ and per-user composite unique constraints) without losing a single card,
 transaction, rule, or encrypted PDF password.
 
 Usage:
-    python backend/scripts/migrate_local_to_multitenant.py --email deepakpr91@gmail.com
+    python backend/scripts/migrate_local_to_multitenant.py --email owner@example.com
 """
 
 import argparse
@@ -327,7 +327,7 @@ def main():
     parser = argparse.ArgumentParser(description="Migrate local CardWise SQLite DB to multi-tenant schema")
     parser.add_argument("--db", default=DEFAULT_SQLITE_PATH, help="Path to SQLite DB")
     parser.add_argument("--email", default=DEFAULT_OWNER_EMAIL, help="Owner email address")
-    parser.add_argument("--name", default="Deepak", help="Owner display name")
+    parser.add_argument("--name", default="Account Owner", help="Owner display name")
     parser.add_argument("--password", default="CardWise2026!", help="Initial local password if owner does not exist yet")
     args = parser.parse_args()
 

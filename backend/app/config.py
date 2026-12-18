@@ -77,7 +77,7 @@ COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "true" if IS_PRODUCTION else "fa
 COOKIE_SAMESITE = os.environ.get("COOKIE_SAMESITE", "lax").strip().lower()
 ACCESS_TOKEN_EXPIRE_SECONDS = int(os.environ.get("ACCESS_TOKEN_EXPIRE_SECONDS", str(60 * 60 * 24 * 7)))
 CORS_ORIGINS = _parse_cors_origins()
-DEFAULT_OWNER_EMAIL = os.environ.get("CARDWISE_OWNER_EMAIL", "deepakpr91@gmail.com").strip().lower()
+DEFAULT_OWNER_EMAIL = os.environ.get("CARDWISE_OWNER_EMAIL", "owner@example.com").strip().lower()
 ADMIN_EMAILS = {
     e.strip().lower()
     for e in os.environ.get("CARDWISE_ADMIN_EMAILS", DEFAULT_OWNER_EMAIL).split(",")

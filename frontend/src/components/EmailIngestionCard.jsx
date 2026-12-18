@@ -775,7 +775,7 @@ export default function EmailIngestionCard({ onQueueUpdated }) {
                     required
                     value={imapEmail}
                     onChange={(e) => setImapEmail(e.target.value)}
-                    placeholder="deepakpr91@gmail.com"
+                    placeholder="you@example.com"
                     className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                   />
                 </div>
