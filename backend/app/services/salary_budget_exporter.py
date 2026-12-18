@@ -365,7 +365,7 @@ def generate_budget_planner_excel(payload: Dict[str, Any]) -> bytes:
     r += 1
 
     if housing_row:
-        ws_budget.cell(row=r, column=1, value="Housing Expense Ratio").font = _BODY_FONT
+        ws_budget.cell(row=r, column=1, value="Housing & Utilities Expense Ratio").font = _BODY_FONT
         c_hr = ws_budget.cell(row=r, column=3, value=f"=IF(B{tot_inc_row}>0,B{housing_row}/B{tot_inc_row},0)")
         c_hr.number_format = _FMT_PCT
         r += 1
@@ -592,7 +592,7 @@ def generate_budget_report_pdf(payload: Dict[str, Any]) -> bytes:
 
     # 4 Primary Summary KPI Cards (Dynamic Uniform Height — Zero Truncation)
     kpis = [
-        ("Monthly Income", _fmt_money(tot_inc, "AED"), f"Housing ratio: {housing_pct:.1f}%"),
+        ("Monthly Income", _fmt_money(tot_inc, "AED"), f"Housing & Utilities: {housing_pct:.1f}%"),
         ("Monthly Expenses", _fmt_money(tot_exp, "AED"), f"Debt ratio: {debt_pct:.1f}%"),
         (
             "Monthly Shortfall" if is_shortfall else "Potential Monthly Savings",

@@ -810,7 +810,8 @@ def bulk_update_transactions(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if not payload.transaction_ids:
+    unique_ids = list(dict.fromkeys(int(i) for i in payload.transaction_ids))
+    if not unique_ids:
         return {"status": "success", "updated_count": 0}
 
     cat = (
@@ -824,14 +825,38 @@ def bulk_update_transactions(
     if not cat:
         raise HTTPException(status_code=400, detail="Target category does not exist")
 
+    owned_card_ids = {
+        row[0]
+        for row in db.query(CreditCard.id)
+        .filter(CreditCard.user_id == current_user.id)
+        .all()
+    }
     txs = (
         db.query(Transaction)
         .filter(
             Transaction.user_id == current_user.id,
-            Transaction.id.in_(payload.transaction_ids),
+            Transaction.id.in_(unique_ids),
         )
         .all()
     )
+    # Strict server-side ownership & eligibility validation: reject if any ID is unowned/missing
+    if len(txs) != len(unique_ids):
+        raise HTTPException(
+            status_code=403,
+            detail="One or more selected transactions do not belong to your account or no longer exist.",
+        )
+    if any(tx.card_id not in owned_card_ids for tx in txs):
+        raise HTTPException(
+            status_code=403,
+            detail="One or more selected transactions reference an ineligible card.",
+        )
+    svc_check = FinancialAggregationService(db=db, user_id=current_user.id)
+    excluded_contra_ids = {e.tx.id for e in svc_check.entries if e.is_offsetting_contra}
+    if any(tx.id in excluded_contra_ids for tx in txs):
+        raise HTTPException(
+            status_code=400,
+            detail="Offsetting contra entries are excluded from spending and cannot be recategorised.",
+        )
     engine = CategorizationEngine(db, user_id=current_user.id) if payload.create_rule else None
     batch_id = uuid.uuid4().hex[:16]
 

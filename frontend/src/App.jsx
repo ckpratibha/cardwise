@@ -84,6 +84,7 @@ export default function App() {
   const [categories, setCategories] = useState([]);
   const [pendingCount, setPendingCount] = useState(0);
   const [selectedCardId, setSelectedCardId] = useState(null);
+  const [financeNav, setFinanceNav] = useState(null); // one-shot deep link into Balances & Bank Charges
   const [dateRange, setDateRange] = useState(() => loadSavedDateRange());
   const [hideAmounts, setHideAmounts] = useState(() => loadPrivacyHidden());
   const [txDrilldown, setTxDrilldown] = useState(null);
@@ -588,6 +589,10 @@ export default function App() {
               onToggleHideAmounts={handleToggleHideAmounts}
               onInspectTransactions={handleInspectTransactions}
               onOpenImport={() => setActiveTab('import')}
+              onOpenFinanceCharges={(nav) => {
+                setFinanceNav(nav || null);
+                setActiveTab('finance');
+              }}
               onOpenAddCard={() => {
                 setEditingCard(null);
                 setIsAddCardOpen(true);
@@ -668,6 +673,8 @@ export default function App() {
               onInspectTransactions={handleInspectTransactions}
               setActiveTab={setActiveTab}
               onCardsUpdated={loadInitialData}
+              initialNav={financeNav}
+              onNavConsumed={() => setFinanceNav(null)}
             />
           )}
 

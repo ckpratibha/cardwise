@@ -56,6 +56,9 @@ import {
   calculateRentChequePlan,
   calculateBudgetRuleComparison,
   generateSmartInsights,
+  detectDetailedBreakdowns,
+  applyQuickGroupUpdate,
+  hasMeaningfulCustomValues,
   formatAed,
   formatCurrency,
   round2,
@@ -194,6 +197,8 @@ export default function UaeSalarySavingsCalculator({
   const [budget, setBudget] = useState(() => createEmptyBudget());
   const [isSampleActive, setIsSampleActive] = useState(false);
   const [openDetailedSection, setOpenDetailedSection] = useState('income');
+  const [expandedQuickGroup, setExpandedQuickGroup] = useState(''); // inline breakdown expansion inside Quick Mode
+  const [pendingConfirmAction, setPendingConfirmAction] = useState(null); // null | { type: 'sample' | 'reset' | 'clear_local', title, body }
   const [showSliders, setShowSliders] = useState(true);
   const [mobileSummaryExpanded, setMobileSummaryExpanded] = useState(false);
 
@@ -298,8 +303,9 @@ export default function UaeSalarySavingsCalculator({
       .catch(() => {});
   }, []);
 
-  // Core live summary
+  // Core live summary & detailed breakdown flags (prevents Quick edits from wiping detailed items)
   const summary = useMemo(() => calculateBudgetSummary(budget), [budget]);
+  const detailedFlags = useMemo(() => detectDetailedBreakdowns(budget), [budget]);
 
   // Effective exchange rate (live or manual, never invented!)
   const activeFx = useMemo(() => {
@@ -399,95 +405,43 @@ export default function UaeSalarySavingsCalculator({
     }));
   };
 
-  // Synchronised Quick Mode updaters (zero double counting with Detailed Mode!)
+  // Safe, non-destructive Quick Mode updaters (NEVER wipe detailed expense breakdowns!)
+  const updateQuickAdditionalIncome = (val) => {
+    setIsSampleActive(false);
+    setBudget((prev) => applyQuickGroupUpdate(prev, 'additionalIncome', val));
+  };
   const updateQuickGroceries = (val) => {
     setIsSampleActive(false);
-    setBudget((prev) => ({
-      ...prev,
-      dailyLiving: { ...prev.dailyLiving, groceries: val, householdShopping: 0 },
-    }));
+    setBudget((prev) => applyQuickGroupUpdate(prev, 'groceries', val));
   };
   const updateQuickUtilitiesMobile = (val) => {
     setIsSampleActive(false);
-    setBudget((prev) => ({
-      ...prev,
-      housing: { ...prev.housing, utilities: val, districtCooling: 0, internet: 0, gas: 0 },
-      dailyLiving: { ...prev.dailyLiving, mobile: 0 },
-    }));
+    setBudget((prev) => applyQuickGroupUpdate(prev, 'utilitiesMobile', val));
   };
   const updateQuickTransport = (val) => {
     setIsSampleActive(false);
-    setBudget((prev) => ({
-      ...prev,
-      transportation: {
-        fuel: val,
-        carLoan: 0,
-        carInsuranceAnnual: 0,
-        vehicleRegAnnual: 0,
-        carMaintAnnual: 0,
-        salik: 0,
-        parking: 0,
-        metroBus: 0,
-        taxiRideHailing: 0,
-      },
-    }));
+    setBudget((prev) => applyQuickGroupUpdate(prev, 'transport', val));
   };
   const updateQuickLoans = (val) => {
     setIsSampleActive(false);
-    setBudget((prev) => ({
-      ...prev,
-      financialCommitments: {
-        personalLoanEmi: val,
-        creditCardDebtRepayment: 0,
-        bnplInstalments: 0,
-        otherCommitments: 0,
-      },
-    }));
+    setBudget((prev) => applyQuickGroupUpdate(prev, 'loans', val));
   };
   const updateQuickOther = (val) => {
     setIsSampleActive(false);
-    setBudget((prev) => ({
-      ...prev,
-      dailyLiving: {
-        ...prev.dailyLiving,
-        dining: 0,
-        personalCare: 0,
-        clothing: 0,
-        entertainment: 0,
-        subscriptions: 0,
-        otherLifestyle: val,
-      },
-      familyEducation: {
-        schoolFeesAnnual: 0,
-        nursery: 0,
-        schoolTransport: 0,
-        booksUniformsAnnual: 0,
-        childcare: 0,
-        domesticHelp: 0,
-        healthcare: 0,
-        familySupport: 0,
-      },
-      annualIrregular: {
-        flights: 0,
-        visaRenewal: 0,
-        holidays: 0,
-        insuranceRenewals: 0,
-        annualCardFees: 0,
-        emergencyMisc: 0,
-        otherAnnual: 0,
-      },
-    }));
+    setBudget((prev) => applyQuickGroupUpdate(prev, 'other', val));
   };
 
-  const handleLoadSample = () => {
+  const executeLoadSample = () => {
     setBudget(createSampleBudget());
     setIsSampleActive(true);
+    setExpandedQuickGroup('');
     trackConversionEvent('salary_calc_sample_used', { source: 'salary_calculator' });
   };
 
-  const handleResetAll = (clearLocal = false) => {
+  const executeResetAll = (clearLocal = false) => {
     setBudget(createEmptyBudget());
     setIsSampleActive(false);
+    setExpandedQuickGroup('');
     setWhatIf({
       salaryIncrease: 0,
       additionalIncome: 0,
@@ -511,6 +465,45 @@ export default function UaeSalarySavingsCalculator({
       } catch {
         // ignore
       }
+    }
+  };
+
+  const handleLoadSample = () => {
+    if (hasMeaningfulCustomValues(budget, isSampleActive)) {
+      setPendingConfirmAction({
+        type: 'sample',
+        title: 'Replace your current entries with sample data?',
+        body: 'You have entered custom salary or expense figures. Continuing will replace them with the fictional UAE sample budget.',
+      });
+      return;
+    }
+    executeLoadSample();
+  };
+
+  const handleResetAll = (clearLocal = false) => {
+    if (hasMeaningfulCustomValues(budget, isSampleActive)) {
+      setPendingConfirmAction({
+        type: clearLocal ? 'clear_local' : 'reset',
+        title: clearLocal ? 'Clear all calculator data?' : 'Reset all calculator inputs?',
+        body: clearLocal
+          ? 'This will clear all entered salary and expense figures and remove any plan saved in this browser.'
+          : 'You have entered custom salary or expense figures. Continuing will reset all fields to zero.',
+      });
+      return;
+    }
+    executeResetAll(clearLocal);
+  };
+
+  const handleConfirmPendingAction = () => {
+    if (!pendingConfirmAction) return;
+    const actionType = pendingConfirmAction.type;
+    setPendingConfirmAction(null);
+    if (actionType === 'sample') {
+      executeLoadSample();
+    } else if (actionType === 'clear_local') {
+      executeResetAll(true);
+    } else {
+      executeResetAll(false);
     }
   };
 
@@ -943,26 +936,47 @@ export default function UaeSalarySavingsCalculator({
                           sliderMax={showSliders ? 50000 : 0}
                           step={500}
                         />
-                        <MoneyInput
-                          id="quick-add-income"
-                          label="Additional monthly income"
-                          value={summary.quickSummary.additionalIncome}
-                          onChange={(v) =>
-                            setBudget((prev) => ({
-                              ...prev,
-                              income: {
-                                ...prev.income,
-                                additionalIncome: v,
-                                spouseIncome: 0,
-                                rentalIncome: 0,
-                                freelanceIncome: 0,
-                                includeBonusInMonthly: false,
-                              },
-                            }))
-                          }
-                          sliderMax={showSliders ? 25000 : 0}
-                          step={250}
-                        />
+                        {detailedFlags.additionalIncome ? (
+                          <div className="space-y-2 p-3 rounded-xl bg-slate-950/90 border border-blue-500/35">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-slate-200">Additional monthly income</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedQuickGroup((g) => (g === 'additionalIncome' ? '' : 'additionalIncome'))
+                                }
+                                className="text-[11px] font-bold text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
+                              >
+                                <span>{expandedQuickGroup === 'additionalIncome' ? 'Hide breakdown' : 'Edit breakdown'}</span>
+                                {expandedQuickGroup === 'additionalIncome' ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="text-base font-mono font-bold text-white">
+                                {formatAed(summary.quickSummary.additionalIncome)}
+                              </span>
+                              <span className="text-[10px] text-slate-400">Detailed income preserved</span>
+                            </div>
+                            {expandedQuickGroup === 'additionalIncome' && (
+                              <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
+                                <MoneyInput id="qdet-add" label="Additional income" value={budget.income.additionalIncome} onChange={(v) => setField('income', 'additionalIncome', v)} />
+                                <MoneyInput id="qdet-spouse" label="Spouse income" value={budget.income.spouseIncome} onChange={(v) => setField('income', 'spouseIncome', v)} />
+                                <MoneyInput id="qdet-rental" label="Rental income" value={budget.income.rentalIncome} onChange={(v) => setField('income', 'rentalIncome', v)} />
+                                <MoneyInput id="qdet-freelance" label="Freelance income" value={budget.income.freelanceIncome} onChange={(v) => setField('income', 'freelanceIncome', v)} />
+                                <MoneyInput id="qdet-bonus" label="Annual bonus (÷ 12 when enabled)" value={budget.income.annualBonus} onChange={(v) => setField('income', 'annualBonus', v)} />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <MoneyInput
+                            id="quick-add-income"
+                            label="Additional monthly income"
+                            value={summary.quickSummary.additionalIncome}
+                            onChange={updateQuickAdditionalIncome}
+                            sliderMax={showSliders ? 25000 : 0}
+                            step={250}
+                          />
+                        )}
                       </div>
                     </div>
 
@@ -1009,41 +1023,167 @@ export default function UaeSalarySavingsCalculator({
                           }
                         />
 
-                        <MoneyInput
-                          id="quick-groceries"
-                          label="Groceries & household expenses"
-                          value={summary.quickSummary.groceriesAndHousehold}
-                          onChange={updateQuickGroceries}
-                          sliderMax={showSliders ? 8000 : 0}
-                          step={100}
-                        />
+                        {detailedFlags.groceries ? (
+                          <div className="space-y-2 p-3 rounded-xl bg-slate-950/90 border border-blue-500/35">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-slate-200">Groceries &amp; household expenses</span>
+                              <button
+                                type="button"
+                                onClick={() => setExpandedQuickGroup((g) => (g === 'groceries' ? '' : 'groceries'))}
+                                className="text-[11px] font-bold text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
+                              >
+                                <span>{expandedQuickGroup === 'groceries' ? 'Hide breakdown' : 'Edit breakdown'}</span>
+                                {expandedQuickGroup === 'groceries' ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="text-base font-mono font-bold text-white">
+                                {formatAed(summary.quickSummary.groceriesAndHousehold)}
+                              </span>
+                              <span className="text-[10px] text-slate-400">Detailed items preserved</span>
+                            </div>
+                            {expandedQuickGroup === 'groceries' && (
+                              <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
+                                <MoneyInput id="qdet-groc" label="Groceries" value={budget.dailyLiving.groceries} onChange={(v) => setField('dailyLiving', 'groceries', v)} />
+                                <MoneyInput id="qdet-hh" label="Household shopping" value={budget.dailyLiving.householdShopping} onChange={(v) => setField('dailyLiving', 'householdShopping', v)} />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <MoneyInput
+                            id="quick-groceries"
+                            label="Groceries & household expenses"
+                            value={summary.quickSummary.groceriesAndHousehold}
+                            onChange={updateQuickGroceries}
+                            sliderMax={showSliders ? 8000 : 0}
+                            step={100}
+                          />
+                        )}
 
-                        <MoneyInput
-                          id="quick-utilities"
-                          label="Utilities & mobile bills"
-                          value={summary.quickSummary.utilitiesAndMobile}
-                          onChange={updateQuickUtilitiesMobile}
-                          sliderMax={showSliders ? 4000 : 0}
-                          step={50}
-                        />
+                        {detailedFlags.utilitiesMobile ? (
+                          <div className="space-y-2 p-3 rounded-xl bg-slate-950/90 border border-blue-500/35">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-slate-200">Utilities &amp; mobile bills</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedQuickGroup((g) => (g === 'utilitiesMobile' ? '' : 'utilitiesMobile'))
+                                }
+                                className="text-[11px] font-bold text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
+                              >
+                                <span>{expandedQuickGroup === 'utilitiesMobile' ? 'Hide breakdown' : 'Edit breakdown'}</span>
+                                {expandedQuickGroup === 'utilitiesMobile' ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="text-base font-mono font-bold text-white">
+                                {formatAed(summary.quickSummary.utilitiesAndMobile)}
+                              </span>
+                              <span className="text-[10px] text-slate-400">Utilities breakdown preserved</span>
+                            </div>
+                            {expandedQuickGroup === 'utilitiesMobile' && (
+                              <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
+                                <MoneyInput id="qdet-dewa" label="DEWA / SEWA / ADDC utilities" value={budget.housing.utilities} onChange={(v) => setField('housing', 'utilities', v)} />
+                                <MoneyInput id="qdet-cool" label="District cooling" value={budget.housing.districtCooling} onChange={(v) => setField('housing', 'districtCooling', v)} />
+                                <MoneyInput id="qdet-net" label="Home internet" value={budget.housing.internet} onChange={(v) => setField('housing', 'internet', v)} />
+                                <MoneyInput id="qdet-gas" label="Gas" value={budget.housing.gas} onChange={(v) => setField('housing', 'gas', v)} />
+                                <MoneyInput id="qdet-mob" label="Mobile phone" value={budget.dailyLiving.mobile} onChange={(v) => setField('dailyLiving', 'mobile', v)} />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <MoneyInput
+                            id="quick-utilities"
+                            label="Utilities & mobile bills"
+                            value={summary.quickSummary.utilitiesAndMobile}
+                            onChange={updateQuickUtilitiesMobile}
+                            sliderMax={showSliders ? 4000 : 0}
+                            step={50}
+                          />
+                        )}
 
-                        <MoneyInput
-                          id="quick-transport"
-                          label="Transportation (fuel, car, Salik, metro)"
-                          value={summary.quickSummary.transportation}
-                          onChange={updateQuickTransport}
-                          sliderMax={showSliders ? 6000 : 0}
-                          step={100}
-                        />
+                        {detailedFlags.transport ? (
+                          <div className="space-y-2 p-3 rounded-xl bg-slate-950/90 border border-blue-500/35">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-slate-200">Transportation (fuel, car EMI, Salik, insurance)</span>
+                              <button
+                                type="button"
+                                onClick={() => setExpandedQuickGroup((g) => (g === 'transport' ? '' : 'transport'))}
+                                className="text-[11px] font-bold text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
+                              >
+                                <span>{expandedQuickGroup === 'transport' ? 'Hide breakdown' : 'Edit breakdown'}</span>
+                                {expandedQuickGroup === 'transport' ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="text-base font-mono font-bold text-white">
+                                {formatAed(summary.quickSummary.transportation)}
+                              </span>
+                              <span className="text-[10px] text-slate-400">Car EMI &amp; annual items preserved</span>
+                            </div>
+                            {expandedQuickGroup === 'transport' && (
+                              <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
+                                <MoneyInput id="qdet-fuel" label="Fuel (monthly)" value={budget.transportation.fuel} onChange={(v) => setField('transportation', 'fuel', v)} />
+                                <MoneyInput id="qdet-carloan" label="Car loan EMI (monthly)" value={budget.transportation.carLoan} onChange={(v) => setField('transportation', 'carLoan', v)} />
+                                <MoneyInput id="qdet-carins" label="Car insurance (Annual ÷ 12)" value={budget.transportation.carInsuranceAnnual} onChange={(v) => setField('transportation', 'carInsuranceAnnual', v)} />
+                                <MoneyInput id="qdet-carreg" label="Vehicle registration (Annual ÷ 12)" value={budget.transportation.vehicleRegAnnual} onChange={(v) => setField('transportation', 'vehicleRegAnnual', v)} />
+                                <MoneyInput id="qdet-carmaint" label="Car maintenance (Annual ÷ 12)" value={budget.transportation.carMaintAnnual} onChange={(v) => setField('transportation', 'carMaintAnnual', v)} />
+                                <MoneyInput id="qdet-salik" label="Salik (monthly)" value={budget.transportation.salik} onChange={(v) => setField('transportation', 'salik', v)} />
+                                <MoneyInput id="qdet-park" label="Parking (monthly)" value={budget.transportation.parking} onChange={(v) => setField('transportation', 'parking', v)} />
+                                <MoneyInput id="qdet-metro" label="Metro & bus (monthly)" value={budget.transportation.metroBus} onChange={(v) => setField('transportation', 'metroBus', v)} />
+                                <MoneyInput id="qdet-taxi" label="Taxi & ride-hailing (monthly)" value={budget.transportation.taxiRideHailing} onChange={(v) => setField('transportation', 'taxiRideHailing', v)} />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <MoneyInput
+                            id="quick-transport"
+                            label="Transportation (fuel, car, Salik, metro)"
+                            value={summary.quickSummary.transportation}
+                            onChange={updateQuickTransport}
+                            sliderMax={showSliders ? 6000 : 0}
+                            step={100}
+                          />
+                        )}
 
-                        <MoneyInput
-                          id="quick-loans"
-                          label="Loan & EMI payments"
-                          value={summary.quickSummary.loansAndEmis}
-                          onChange={updateQuickLoans}
-                          sliderMax={showSliders ? 15000 : 0}
-                          step={100}
-                        />
+                        {detailedFlags.loans ? (
+                          <div className="space-y-2 p-3 rounded-xl bg-slate-950/90 border border-blue-500/35">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-slate-200">Loan &amp; EMI payments</span>
+                              <button
+                                type="button"
+                                onClick={() => setExpandedQuickGroup((g) => (g === 'loans' ? '' : 'loans'))}
+                                className="text-[11px] font-bold text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
+                              >
+                                <span>{expandedQuickGroup === 'loans' ? 'Hide breakdown' : 'Edit breakdown'}</span>
+                                {expandedQuickGroup === 'loans' ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="text-base font-mono font-bold text-white">
+                                {formatAed(summary.quickSummary.loansAndEmis)}
+                              </span>
+                              <span className="text-[10px] text-slate-400">Loan breakdown preserved</span>
+                            </div>
+                            {expandedQuickGroup === 'loans' && (
+                              <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
+                                <MoneyInput id="qdet-ploan" label="Personal loan EMI" value={budget.financialCommitments.personalLoanEmi} onChange={(v) => setField('financialCommitments', 'personalLoanEmi', v)} />
+                                <MoneyInput id="qdet-ccdebt" label="Credit card debt repayments" value={budget.financialCommitments.creditCardDebtRepayment} onChange={(v) => setField('financialCommitments', 'creditCardDebtRepayment', v)} />
+                                <MoneyInput id="qdet-bnpl" label="Buy Now Pay Later instalments" value={budget.financialCommitments.bnplInstalments} onChange={(v) => setField('financialCommitments', 'bnplInstalments', v)} />
+                                <MoneyInput id="qdet-othcom" label="Other financial commitments" value={budget.financialCommitments.otherCommitments} onChange={(v) => setField('financialCommitments', 'otherCommitments', v)} />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <MoneyInput
+                            id="quick-loans"
+                            label="Loan & EMI payments"
+                            value={summary.quickSummary.loansAndEmis}
+                            onChange={updateQuickLoans}
+                            sliderMax={showSliders ? 15000 : 0}
+                            step={100}
+                          />
+                        )}
 
                         <MoneyInput
                           id="quick-remittance"
@@ -1068,14 +1208,61 @@ export default function UaeSalarySavingsCalculator({
                         />
 
                         <div className="sm:col-span-2">
-                          <MoneyInput
-                            id="quick-other"
-                            label="Other monthly expenses (dining, school, subscriptions, annual provisions)"
-                            value={summary.quickSummary.otherExpenses}
-                            onChange={updateQuickOther}
-                            sliderMax={showSliders ? 12000 : 0}
-                            step={100}
-                          />
+                          {detailedFlags.other ? (
+                            <div className="space-y-2 p-3.5 rounded-xl bg-slate-950/90 border border-blue-500/35">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-slate-200">
+                                  Other monthly expenses (dining, school fees, subscriptions, annual provisions)
+                                </span>
+                                <div className="flex items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedQuickGroup((g) => (g === 'other' ? '' : 'other'))}
+                                    className="text-[11px] font-bold text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
+                                  >
+                                    <span>{expandedQuickGroup === 'other' ? 'Hide breakdown' : 'Edit breakdown'}</span>
+                                    {expandedQuickGroup === 'other' ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMode('detailed');
+                                      setOpenDetailedSection('dailyLiving');
+                                    }}
+                                    className="text-[11px] font-semibold text-teal-400 hover:text-teal-300 underline"
+                                  >
+                                    Open Detailed Mode
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-base font-mono font-bold text-white">
+                                  {formatAed(summary.quickSummary.otherExpenses)}
+                                </span>
+                                <span className="text-[10px] text-slate-400">Dining, school &amp; annual provisions preserved</span>
+                              </div>
+                              {expandedQuickGroup === 'other' && (
+                                <div className="pt-2.5 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <MoneyInput id="qdet-din" label="Dining & food delivery" value={budget.dailyLiving.dining} onChange={(v) => setField('dailyLiving', 'dining', v)} />
+                                  <MoneyInput id="qdet-subs" label="Online subscriptions" value={budget.dailyLiving.subscriptions} onChange={(v) => setField('dailyLiving', 'subscriptions', v)} />
+                                  <MoneyInput id="qdet-ent" label="Entertainment" value={budget.dailyLiving.entertainment} onChange={(v) => setField('dailyLiving', 'entertainment', v)} />
+                                  <MoneyInput id="qdet-school" label="School fees (Annual ÷ 12)" value={budget.familyEducation.schoolFeesAnnual} onChange={(v) => setField('familyEducation', 'schoolFeesAnnual', v)} />
+                                  <MoneyInput id="qdet-health" label="Healthcare & insurance" value={budget.familyEducation.healthcare} onChange={(v) => setField('familyEducation', 'healthcare', v)} />
+                                  <MoneyInput id="qdet-flt" label="Annual flight tickets (÷ 12)" value={budget.annualIrregular.flights} onChange={(v) => setField('annualIrregular', 'flights', v)} />
+                                  <MoneyInput id="qdet-loth" label="Other lifestyle expenses" value={budget.dailyLiving.otherLifestyle} onChange={(v) => setField('dailyLiving', 'otherLifestyle', v)} />
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <MoneyInput
+                              id="quick-other"
+                              label="Other monthly expenses (dining, school, subscriptions, annual provisions)"
+                              value={summary.quickSummary.otherExpenses}
+                              onChange={updateQuickOther}
+                              sliderMax={showSliders ? 12000 : 0}
+                              step={100}
+                            />
+                          )}
                         </div>
                       </div>
 
@@ -2024,13 +2211,13 @@ export default function UaeSalarySavingsCalculator({
 
                 {/* Ratios Strip */}
                 <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="px-3.5 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between">
-                    <span className="text-slate-400">Housing %</span>
+                  <div className="px-3.5 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Housing &amp; Utilities %</span>
                     <span className={`font-mono font-bold ${summary.housingPct > 35 ? 'text-amber-300' : 'text-white'}`}>
                       {summary.housingPct.toFixed(1)}%
                     </span>
                   </div>
-                  <div className="px-3.5 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between">
+                  <div className="px-3.5 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
                     <span className="text-slate-400">Debt %</span>
                     <span className={`font-mono font-bold ${summary.debtPct > 30 ? 'text-amber-300' : 'text-white'}`}>
                       {summary.debtPct.toFixed(1)}%
@@ -2543,6 +2730,48 @@ export default function UaeSalarySavingsCalculator({
           </div>
         </div>
       </div>
+
+      {/* Confirmation Modal for Sample / Reset when custom user inputs exist */}
+      {pendingConfirmAction && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="salary-confirm-title"
+        >
+          <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-300 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h2 id="salary-confirm-title" className="text-base font-bold text-white">
+                  {pendingConfirmAction.title}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                  {pendingConfirmAction.body}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingConfirmAction(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs sm:text-sm font-semibold transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPendingAction}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-bold transition"
+              >
+                Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Privacy-Safe Share Summary Modal */}
       <ShareBudgetSummaryModal

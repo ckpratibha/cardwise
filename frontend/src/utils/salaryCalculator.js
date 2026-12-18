@@ -697,12 +697,7 @@ export function calculateRentChequePlan({
  */
 export function calculateBudgetRuleComparison(budget, summary, split = { needs: 50, wants: 30, savings: 20 }) {
   const inc = summary.totalMonthlyIncome;
-  const h = budget.housing || {};
   const dl = budget.dailyLiving || {};
-  const tr = budget.transportation || {};
-  const fe = budget.familyEducation || {};
-  const fc = budget.financialCommitments || {};
-  const rem = budget.remittances || {};
 
   // Essential / Contractual Needs (includes housing, utilities, groceries, transport essentials, family/medical/education, debt, family remittances)
   const wantsMonthly = fromFils(
@@ -778,7 +773,7 @@ export function generateSmartInsights(budget, summary, emergencyFund = null) {
     out.push({
       id: 'housing_share',
       tone: summary.housingPct > 35 ? 'amber' : 'blue',
-      text: `Your housing expenses represent ${summary.housingPct.toFixed(1)}% of your monthly income (${formatAed(summary.housingTotal)}/month).`,
+      text: `Your housing & utilities expenses represent ${summary.housingPct.toFixed(1)}% of your monthly income (${formatAed(summary.housingTotal)}/month).`,
       actionLabel: 'Review Housing',
       actionTarget: 'housing',
     });
@@ -817,4 +812,157 @@ export function generateSmartInsights(budget, summary, emergencyFund = null) {
   }
 
   return out.slice(0, 4);
+}
+
+/**
+ * Inspect whether any combined Quick Calculator field already has detailed sub-items
+ * populated so Quick edits NEVER silently wipe detailed expenses (car EMI, insurance,
+ * utilities, school fees, annual provisions, etc.).
+ */
+export function detectDetailedBreakdowns(budget) {
+  const inc = budget?.income || {};
+  const h = budget?.housing || {};
+  const dl = budget?.dailyLiving || {};
+  const tr = budget?.transportation || {};
+  const fe = budget?.familyEducation || {};
+  const fc = budget?.financialCommitments || {};
+  const ann = budget?.annualIrregular || {};
+  const customs = Array.isArray(budget?.customExpenses) ? budget.customExpenses : [];
+
+  const bonusMo = inc.includeBonusInMonthly ? round2(safePos(inc.annualBonus) / 12) : 0;
+
+  const additionalIncomeHasDetailed =
+    safePos(inc.spouseIncome) > 0 ||
+    safePos(inc.rentalIncome) > 0 ||
+    safePos(inc.freelanceIncome) > 0 ||
+    bonusMo > 0;
+
+  const housingHasExtra =
+    safePos(h.mortgage) > 0 ||
+    safePos(h.maintenance) > 0 ||
+    safePos(h.otherHousing) > 0;
+
+  const groceriesHasDetailed = safePos(dl.householdShopping) > 0;
+
+  const utilitiesMobileHasDetailed =
+    safePos(h.districtCooling) > 0 ||
+    safePos(h.internet) > 0 ||
+    safePos(h.gas) > 0 ||
+    safePos(dl.mobile) > 0;
+
+  const transportHasDetailed =
+    safePos(tr.carLoan) > 0 ||
+    safePos(tr.carInsuranceAnnual) > 0 ||
+    safePos(tr.vehicleRegAnnual) > 0 ||
+    safePos(tr.carMaintAnnual) > 0 ||
+    safePos(tr.salik) > 0 ||
+    safePos(tr.parking) > 0 ||
+    safePos(tr.metroBus) > 0 ||
+    safePos(tr.taxiRideHailing) > 0;
+
+  const loansHasDetailed =
+    safePos(fc.creditCardDebtRepayment) > 0 ||
+    safePos(fc.bnplInstalments) > 0 ||
+    safePos(fc.otherCommitments) > 0;
+
+  const otherHasDetailed =
+    safePos(dl.dining) > 0 ||
+    safePos(dl.personalCare) > 0 ||
+    safePos(dl.clothing) > 0 ||
+    safePos(dl.entertainment) > 0 ||
+    safePos(dl.subscriptions) > 0 ||
+    safePos(fe.schoolFeesAnnual) > 0 ||
+    safePos(fe.nursery) > 0 ||
+    safePos(fe.schoolTransport) > 0 ||
+    safePos(fe.booksUniformsAnnual) > 0 ||
+    safePos(fe.childcare) > 0 ||
+    safePos(fe.domesticHelp) > 0 ||
+    safePos(fe.healthcare) > 0 ||
+    safePos(fe.familySupport) > 0 ||
+    safePos(ann.flights) > 0 ||
+    safePos(ann.visaRenewal) > 0 ||
+    safePos(ann.holidays) > 0 ||
+    safePos(ann.insuranceRenewals) > 0 ||
+    safePos(ann.annualCardFees) > 0 ||
+    safePos(ann.emergencyMisc) > 0 ||
+    safePos(ann.otherAnnual) > 0 ||
+    customs.length > 0;
+
+  return {
+    additionalIncome: additionalIncomeHasDetailed,
+    housingExtra: housingHasExtra,
+    groceries: groceriesHasDetailed,
+    utilitiesMobile: utilitiesMobileHasDetailed,
+    transport: transportHasDetailed,
+    loans: loansHasDetailed,
+    other: otherHasDetailed,
+  };
+}
+
+/**
+ * Safe non-destructive Quick Calculator updater.
+ * - For simple users with NO detailed breakdown in the targeted group, sets the single
+ *   primary field directly without resetting any other fields.
+ * - When a detailed breakdown already exists, returns `budget` untouched so detailed
+ *   entries (car EMI, insurance, registration, Salik, utilities, school fees, annual
+ *   provisions, etc.) can NEVER be silently zeroed out.
+ */
+export function applyQuickGroupUpdate(budget, groupKey, rawValue) {
+  const val = round2(safePos(rawValue));
+  const flags = detectDetailedBreakdowns(budget);
+  if (flags[groupKey]) {
+    return budget;
+  }
+
+  switch (groupKey) {
+    case 'additionalIncome':
+      return {
+        ...budget,
+        income: { ...budget.income, additionalIncome: val },
+      };
+    case 'groceries':
+      return {
+        ...budget,
+        dailyLiving: { ...budget.dailyLiving, groceries: val },
+      };
+    case 'utilitiesMobile':
+      return {
+        ...budget,
+        housing: { ...budget.housing, utilities: val },
+      };
+    case 'transport':
+      return {
+        ...budget,
+        transportation: { ...budget.transportation, fuel: val },
+      };
+    case 'loans':
+      return {
+        ...budget,
+        financialCommitments: { ...budget.financialCommitments, personalLoanEmi: val },
+      };
+    case 'other':
+      return {
+        ...budget,
+        dailyLiving: { ...budget.dailyLiving, otherLifestyle: val },
+      };
+    default:
+      return budget;
+  }
+}
+
+/**
+ * Determine whether the user has entered meaningful custom inputs that warrant
+ * a confirmation before replacing with sample data or resetting the calculator.
+ */
+export function hasMeaningfulCustomValues(budget, isSampleActive = false) {
+  if (isSampleActive) return false;
+  const s = calculateBudgetSummary(budget);
+  return (
+    s.totalMonthlyIncome > 0 ||
+    s.totalMonthlyExpenses > 0 ||
+    s.oneTimeExpensesTotal > 0 ||
+    s.remittanceSavingsMonthly > 0 ||
+    safePos(budget?.income?.annualBonus) > 0 ||
+    (Array.isArray(budget?.customExpenses) && budget.customExpenses.length > 0)
+  );
 }

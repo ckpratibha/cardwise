@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   DollarSign,
   CalendarClock,
@@ -54,12 +54,27 @@ export default function FinanceCharges({
   onEditCard,
   setActiveTab,
   onCardsUpdated,
+  initialNav = null, // { subTab, dateRange: {preset,startDate,endDate}, scrollToLedger }
+  onNavConsumed = null,
 }) {
-  const [subTab, setSubTab] = useState('balances'); // 'balances' | 'charges' | 'planner'
-  const [dateRange, setDateRange] = useState({ preset: 'all_time', startDate: '', endDate: '' });
+  const [subTab, setSubTab] = useState(initialNav?.subTab || 'balances'); // 'balances' | 'charges' | 'planner'
+  const [dateRange, setDateRange] = useState(
+    initialNav?.dateRange
+      ? {
+          preset: initialNav.dateRange.preset || 'all_time',
+          startDate: initialNav.dateRange.startDate || '',
+          endDate: initialNav.dateRange.endDate || '',
+        }
+      : { preset: 'all_time', startDate: '', endDate: '' }
+  );
   const [data, setData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef(null);
+  const prevCardIdRef = useRef(selectedCardId);
+  const ledgerRef = useRef(null);
+  const pendingScrollToLedgerRef = useRef(Boolean(initialNav?.scrollToLedger));
 
   // Tab 1 state
   const [sortBy, setSortBy] = useState('urgent'); // 'urgent' | 'balance' | 'due_date' | 'utilization' | 'charges'
@@ -90,7 +105,42 @@ export default function FinanceCharges({
   const [isSimulating, setIsSimulating] = useState(false);
   const [plannerNotice, setPlannerNotice] = useState('');
 
+  // Apply dashboard deep-link navigation (e.g. Inspect Charges) once, then mark consumed
+  useEffect(() => {
+    if (!initialNav) return;
+    if (initialNav.subTab) setSubTab(initialNav.subTab);
+    if (initialNav.dateRange) {
+      setDateRange({
+        preset: initialNav.dateRange.preset || 'all_time',
+        startDate: initialNav.dateRange.startDate || '',
+        endDate: initialNav.dateRange.endDate || '',
+      });
+    }
+    pendingScrollToLedgerRef.current = Boolean(initialNav.scrollToLedger);
+    if (onNavConsumed) onNavConsumed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialNav]);
+
+  // Drop the previous card's data immediately when the selected card changes
+  useEffect(() => {
+    if (prevCardIdRef.current !== selectedCardId) {
+      prevCardIdRef.current = selectedCardId;
+      setData(null);
+    }
+  }, [selectedCardId]);
+
   const loadOverview = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    if (abortRef.current) {
+      try {
+        abortRef.current.abort();
+      } catch {
+        // ignore
+      }
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setIsLoading(true);
     setError('');
     try {
@@ -100,7 +150,8 @@ export default function FinanceCharges({
         if (dateRange.startDate) params.start_date = dateRange.startDate;
         if (dateRange.endDate) params.end_date = dateRange.endDate;
       }
-      const res = await api.getBalancesAndCharges(params);
+      const res = await api.getBalancesAndCharges(params, controller.signal);
+      if (seq !== requestSeqRef.current) return; // Discard outdated response
       setData(res);
 
       // Seed terms drafts from server without wiping user edits on cards already touched
@@ -134,15 +185,45 @@ export default function FinanceCharges({
         return next;
       });
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== requestSeqRef.current) return;
       setError(err.message || 'Could not load Balances & Bank Charges.');
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [selectedCardId, dateRange.preset, dateRange.startDate, dateRange.endDate]);
 
   useEffect(() => {
     loadOverview();
+    return () => {
+      if (abortRef.current) {
+        try {
+          abortRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+    };
   }, [loadOverview]);
+
+  // After a dashboard deep-link, bring the individual charges list into view once loaded
+  useEffect(() => {
+    if (
+      subTab === 'charges' &&
+      data &&
+      !isLoading &&
+      pendingScrollToLedgerRef.current &&
+      ledgerRef.current
+    ) {
+      pendingScrollToLedgerRef.current = false;
+      try {
+        ledgerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch {
+        // ignore
+      }
+    }
+  }, [subTab, data, isLoading]);
 
   // --- Tab 1 handlers ---
   const handleConfirmPayment = async (card, status, amount = null) => {
@@ -386,9 +467,22 @@ export default function FinanceCharges({
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-[14px] flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
-          <span>{error}</span>
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-[14px] flex flex-wrap items-center justify-between gap-3"
+        >
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+            <span>{error}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => loadOverview()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-100 text-[13px] font-semibold transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 
@@ -870,9 +964,24 @@ export default function FinanceCharges({
                 <div className="text-[13px] font-semibold text-rose-300 uppercase tracking-wider">
                   Total Net Charges
                 </div>
-                <div className="text-[30px] sm:text-[32px] font-bold text-rose-300 tabular-nums leading-tight">
-                  {formatAed(chgPeriod.net_charges_aed, hideAmounts)}
-                </div>
+                {isLoading && !data ? (
+                  <div className="h-9 w-40 rounded bg-slate-800 animate-pulse mt-1" aria-label="Loading charges total" />
+                ) : (
+                  <div className="text-[30px] sm:text-[32px] font-bold text-rose-300 tabular-nums leading-tight">
+                    {formatAed(chgPeriod.net_charges_aed, hideAmounts)}
+                  </div>
+                )}
+                {!isLoading && data && (chgPeriod.charge_count || 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      ledgerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
+                    className="mt-1 text-[13px] font-semibold text-blue-400 hover:text-blue-300 underline underline-offset-2"
+                  >
+                    View the {chgPeriod.charge_count} individual {chgPeriod.charge_count === 1 ? 'charge' : 'charges'}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1116,7 +1225,7 @@ export default function FinanceCharges({
           )}
 
           {/* Clean 4-Column / Mobile-Card Charge Ledger with Expandable Audit + Fee Reversal Tracker */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
+          <div ref={ledgerRef} className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4 scroll-mt-20">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-[18px] sm:text-[19px] font-bold text-white">

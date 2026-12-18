@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   TrendingUp,
   DollarSign,
@@ -35,6 +35,7 @@ import AllPaymentsModal, {
   PAYMENT_STATUS_STYLE,
   formatDueDateShort,
 } from '../components/AllPaymentsModal';
+import { summarizePaymentObligations } from '../utils/paymentSummary';
 import { isInstallmentTransaction, extractInstallmentProgress } from '../utils/installments';
 import {
   buildAnalyticsQueryParams,
@@ -92,6 +93,7 @@ export default function Dashboard({
   hideAmounts = false,
   onInspectTransactions,
   onOpenImport,
+  onOpenFinanceCharges,
   setActiveTab,
 }) {
   const [summary, setSummary] = useState(null);
@@ -107,6 +109,9 @@ export default function Dashboard({
   const [installmentTransactions, setInstallmentTransactions] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef(null);
+  const prevCardIdRef = useRef(selectedCardId);
 
   // Interactive UI panels / modals
   const [showBreakdown, setShowBreakdown] = useState(false);
@@ -121,7 +126,28 @@ export default function Dashboard({
   const startDate = dateRange?.startDate || '';
   const endDate = dateRange?.endDate || '';
 
+  // Drop the previously selected card's figures immediately so they are never shown under the new card
+  useEffect(() => {
+    if (prevCardIdRef.current !== selectedCardId) {
+      prevCardIdRef.current = selectedCardId;
+      setSummary(null);
+      setPaymentData(null);
+    }
+  }, [selectedCardId]);
+
   const loadDashboardData = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    if (abortRef.current) {
+      try {
+        abortRef.current.abort();
+      } catch {
+        // ignore
+      }
+    }
+    const controller = new AbortController();
+    const signal = controller.signal;
+    abortRef.current = controller;
+
     setIsLoading(true);
     setLoadError('');
     try {
@@ -129,27 +155,42 @@ export default function Dashboard({
 
       const [sum, catGrouped, catFull, trendRows, payments, review, txs, insights] =
         await Promise.all([
-          api.getSummary(qParams),
-          api.getCategoryBreakdown({ ...qParams, top_n: 6 }),
-          api.getCategoryBreakdown(qParams),
+          api.getSummary(qParams, signal),
+          api.getCategoryBreakdown({ ...qParams, top_n: 6 }, signal),
+          api.getCategoryBreakdown(qParams, signal),
           api.getMonthlyTrends(
             selectedCardId || null,
             trendMode === 'six_months' ? 6 : null,
             preset === 'custom' ? startDate || null : null,
             preset === 'custom' ? endDate || null : null,
             preset,
-            trendMode
+            trendMode,
+            signal
           ),
-          api.getPaymentObligations(selectedCardId || null).catch(() => null),
-          api.getCategorizationReview(qParams).catch(() => null),
-          api.getTransactions({
-            card_id: selectedCardId || '',
-            start_date: preset === 'custom' ? startDate || '' : '',
-            end_date: preset === 'custom' ? endDate || '' : '',
-            limit: 300,
+          api.getPaymentObligations(selectedCardId || null, signal).catch((e) => {
+            if (e?.name === 'AbortError') throw e;
+            return null;
           }),
-          api.getSavingsInsights({ cardId: selectedCardId || null, months: 6 }).catch(() => null),
+          api.getCategorizationReview(qParams, signal).catch((e) => {
+            if (e?.name === 'AbortError') throw e;
+            return null;
+          }),
+          api.getTransactions(
+            {
+              card_id: selectedCardId || '',
+              start_date: preset === 'custom' ? startDate || '' : '',
+              end_date: preset === 'custom' ? endDate || '' : '',
+              limit: 300,
+            },
+            signal
+          ),
+          api.getSavingsInsights({ cardId: selectedCardId || null, months: 6 }, signal).catch((e) => {
+            if (e?.name === 'AbortError') throw e;
+            return null;
+          }),
         ]);
+
+      if (seq !== requestSeqRef.current) return; // Discard outdated response
 
       setSummary(sum);
       setCategoryGrouped(catGrouped || []);
@@ -173,18 +214,30 @@ export default function Dashboard({
       setInstallmentTransactions(periodTxs.filter(isInst));
       setRecentTransactions(periodTxs.filter((tx) => !isInst(tx)).slice(0, 5));
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== requestSeqRef.current) return;
       console.error('Failed to load dashboard:', err);
       setLoadError(
         err?.message ||
           'We could not load your latest financial figures right now. Your saved cards and statements are unaffected.'
       );
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [selectedCardId, preset, startDate, endDate, trendMode]);
 
   useEffect(() => {
     loadDashboardData();
+    return () => {
+      if (abortRef.current) {
+        try {
+          abortRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+    };
   }, [loadDashboardData]);
 
   const handleQuickConfirmPaid = async (item) => {
@@ -242,19 +295,31 @@ export default function Dashboard({
   // Payment attention summary (never claim "all up to date" while statement balances remain due)
   const topUrgentPayments = paymentData?.top_urgent || [];
   const allObligations = paymentData?.obligations || [];
-  const statusCounts = paymentData?.status_counts || {};
-  const confirmedOverdueCount = statusCounts.confirmed_overdue || 0;
-  const unconfirmedPastDueCount = statusCounts.past_due_unconfirmed || 0;
-  const pastDueCount = confirmedOverdueCount + unconfirmedPastDueCount;
-  const dueSoonCount =
-    (statusCounts.due_today || 0) + (statusCounts.due_within_7_days || 0);
-  const minimumCoveredCount = statusCounts.minimum_paid || 0;
-  const partiallyPaidCount = statusCounts.partially_paid || 0;
-  const upcomingCount = statusCounts.upcoming || 0;
-  const fullyPaidCount = (statusCounts.fully_paid || 0) + (statusCounts.no_balance_due || 0);
-  const remainingStatementDueTotal = Number(paymentData?.totals?.remaining_statement_due_aed || 0);
+  const paySummary = summarizePaymentObligations(allObligations);
+  const confirmedOverdueCount = paySummary.overdue.count;
+  const unconfirmedPastDueCount = paySummary.unconfirmed.count;
+  const pastDueCount = paySummary.pastDueCount;
+  const dueSoonCount = paySummary.dueSoonCount;
+  const minimumCoveredCount = paySummary.minimumCovered.count;
+  const partiallyPaidCount = paySummary.partiallyPaid.count;
+  const upcomingCount = paySummary.upcoming.count;
+  const fullyPaidCount = paySummary.fullyPaid.count;
+  const remainingStatementDueTotal = paySummary.totalRemainingAed;
   const hasMinimumOrPartialRisk =
-    (minimumCoveredCount > 0 || partiallyPaidCount > 0) && remainingStatementDueTotal > 0.01;
+    paySummary.minAndPartialCount > 0 && paySummary.minAndPartialRemainingAed > 0.01;
+
+  // Dashboard to Balances & Bank Charges deep link (charges tab, same card and reporting period)
+  const openChargesForCurrentPeriod = () => {
+    if (onOpenFinanceCharges) {
+      onOpenFinanceCharges({
+        subTab: 'charges',
+        dateRange: { preset, startDate, endDate },
+        scrollToLedger: true,
+      });
+    } else {
+      setActiveTab('finance');
+    }
+  };
 
   let paymentHeadline = 'No confirmed overdue payments.';
   if (pastDueCount > 0 && dueSoonCount > 0) {
@@ -307,7 +372,7 @@ export default function Dashboard({
       explanation: `${summary.finance_charges_count} ${summary.finance_charges_count === 1 ? 'charge' : 'charges'} totalled ${formatAed(summary.total_finance_charges, hideAmounts)} in ${summary?.period_label || 'this period'}.`,
       amount: formatAed(summary.total_finance_charges, hideAmounts),
       actionLabel: 'Inspect Charges',
-      onAction: () => setActiveTab('finance'),
+      onAction: openChargesForCurrentPeriod,
     });
   }
   if (exceededBudgets.length > 0) {
@@ -616,7 +681,7 @@ export default function Dashboard({
           {/* KPI 4: Interest & Fees */}
           <button
             type="button"
-            onClick={() => setActiveTab('finance')}
+            onClick={openChargesForCurrentPeriod}
             className="text-left bg-slate-900 hover:bg-slate-800/80 border border-rose-500/25 hover:border-rose-500/50 rounded-2xl p-5 shadow-lg transition group flex flex-col justify-between gap-2"
           >
             <div className="flex items-center justify-between gap-2">
@@ -835,32 +900,32 @@ export default function Dashboard({
               <div className="flex flex-wrap items-center gap-2 mt-2 text-[12px]">
                 {minimumCoveredCount > 0 && (
                   <span className="px-2.5 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30 font-semibold">
-                    {minimumCoveredCount} minimum payment covered
+                    {minimumCoveredCount} minimum covered · {formatAed(paySummary.minimumCovered.remainingAed, hideAmounts)} remaining
                   </span>
                 )}
                 {partiallyPaidCount > 0 && (
                   <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-500/35 font-semibold">
-                    {partiallyPaidCount} partially paid
+                    {partiallyPaidCount} partially paid · {formatAed(paySummary.partiallyPaid.remainingAed, hideAmounts)} remaining
                   </span>
                 )}
                 {upcomingCount > 0 && (
                   <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-200 border border-slate-700 font-semibold">
-                    {upcomingCount} upcoming obligation{upcomingCount === 1 ? '' : 's'}
+                    {upcomingCount} upcoming · {formatAed(paySummary.upcoming.remainingAed, hideAmounts)}
                   </span>
                 )}
                 {unconfirmedPastDueCount > 0 && (
                   <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold">
-                    {unconfirmedPastDueCount} unconfirmed payment status
+                    {unconfirmedPastDueCount} unconfirmed · {formatAed(paySummary.unconfirmed.remainingAed, hideAmounts)}
                   </span>
                 )}
                 {confirmedOverdueCount > 0 && (
                   <span className="px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 font-semibold">
-                    {confirmedOverdueCount} confirmed overdue
+                    {confirmedOverdueCount} overdue · {formatAed(paySummary.overdue.remainingAed, hideAmounts)}
                   </span>
                 )}
                 {fullyPaidCount > 0 && (
                   <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">
-                    {fullyPaidCount} full statement balance paid
+                    {fullyPaidCount} fully paid
                   </span>
                 )}
               </div>
@@ -894,20 +959,13 @@ export default function Dashboard({
           </div>
 
           {hasMinimumOrPartialRisk && (
-            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 flex items-start gap-2.5 text-[13px] text-amber-100">
-              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <p className="text-[12px] text-amber-200/90 flex items-start gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
               <span>
-                Minimum payment is covered on{' '}
-                {minimumCoveredCount + partiallyPaidCount === 1
-                  ? '1 card'
-                  : `${minimumCoveredCount + partiallyPaidCount} cards`}{' '}
-                with{' '}
-                <strong className="font-mono text-white">
-                  {formatAed(remainingStatementDueTotal, hideAmounts)}
-                </strong>{' '}
-                remaining statement balance. Paying only the minimum may result in additional financing charges.
+                {formatAed(paySummary.minAndPartialRemainingAed, hideAmounts)} remains on minimum-covered or
+                partially paid cards. Paying only the minimum may result in additional financing charges.
               </span>
-            </div>
+            </p>
           )}
 
           {/* Top 3 Most Urgent Compact Rows */}

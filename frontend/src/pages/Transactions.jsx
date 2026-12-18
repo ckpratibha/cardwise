@@ -94,12 +94,19 @@ export default function Transactions({
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // Selection & bulk recategorisation + undo toast
+  // Selection & bulk recategorisation + confirmation + undo toast
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [bulkCatId, setBulkCatId] = useState('');
   const [bulkCreateRule, setBulkCreateRule] = useState(true);
+  const [showBulkConfirm, setShowBulkConfirm] = useState(false);
+  const [isApplyingBulk, setIsApplyingBulk] = useState(false);
   const [undoBanner, setUndoBanner] = useState(null); // { message, batchId }
+
+  // Latest-request-only & AbortController refs (prevents stale financial results)
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef(null);
+  const prevCardIdRef = useRef(selectedCardId);
 
   // Row menus, detail drawer, merchant history, smart review modal, delete modal
   const [openMenuTxId, setOpenMenuTxId] = useState(null);
@@ -173,17 +180,74 @@ export default function Transactions({
     ]
   );
 
+  // Clear selected transaction IDs whenever any filter, card, sort, or page changes
+  // so hidden transactions can NEVER be silently included in a bulk update.
+  useEffect(() => {
+    setSelectedIds((prev) => (prev.size > 0 ? new Set() : prev));
+    setShowBulkConfirm(false);
+  }, [
+    selectedCardId,
+    preset,
+    startDate,
+    endDate,
+    quickFilter,
+    appliedSearch,
+    bankFilter,
+    categoryId,
+    merchantFilter,
+    minAmount,
+    maxAmount,
+    attributeFilter,
+    onlyUncategorised,
+    onlyPossibleDuplicates,
+    sortBy,
+    page,
+  ]);
+
+  // Clear previously rendered card's ledger immediately when selected card changes
+  useEffect(() => {
+    if (prevCardIdRef.current !== selectedCardId) {
+      prevCardIdRef.current = selectedCardId;
+      setLedger(null);
+    }
+  }, [selectedCardId]);
+
   const loadLedger = useCallback(
     async (overrides = {}) => {
+      const seq = ++requestSeqRef.current;
+      if (abortRef.current) {
+        try {
+          abortRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+      const controller = new AbortController();
+      abortRef.current = controller;
+
       setIsLoading(true);
       setError('');
       try {
-        const data = await api.getTransactionsLedger(buildQueryParams(overrides));
+        const data = await api.getTransactionsLedger(
+          buildQueryParams(overrides),
+          controller.signal
+        );
+        if (seq !== requestSeqRef.current) return; // Discard outdated response
         setLedger(data);
+        // Prune any selection IDs not present in the currently rendered page
+        const visibleSet = new Set((data?.transactions || []).map((t) => t.id));
+        setSelectedIds((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set([...prev].filter((id) => visibleSet.has(id)));
+          return next.size === prev.size ? prev : next;
+        });
       } catch (err) {
+        if (err?.name === 'AbortError' || seq !== requestSeqRef.current) return;
         setError(err.message || 'Could not load transactions.');
       } finally {
-        setIsLoading(false);
+        if (seq === requestSeqRef.current) {
+          setIsLoading(false);
+        }
       }
     },
     [buildQueryParams]
@@ -191,6 +255,15 @@ export default function Transactions({
 
   useEffect(() => {
     loadLedger();
+    return () => {
+      if (abortRef.current) {
+        try {
+          abortRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+    };
   }, [loadLedger]);
 
   const handleSearchSubmit = (e) => {
@@ -265,14 +338,28 @@ export default function Transactions({
     }
   };
 
-  const handleBulkRecategorize = async () => {
-    if (!bulkCatId || selectedIds.size === 0) return;
+  const visibleTxIdSet = new Set((ledger?.transactions || []).map((t) => t.id));
+  const visibleSelectedIds = Array.from(selectedIds).filter((id) => visibleTxIdSet.has(id));
+  const targetBulkCategory = categories.find((c) => Number(c.id) === Number(bulkCatId)) || null;
+
+  const handleRequestBulkRecategorize = () => {
+    if (!bulkCatId || visibleSelectedIds.length === 0) return;
+    setShowBulkConfirm(true);
+  };
+
+  const handleConfirmBulkRecategorize = async () => {
+    if (!bulkCatId || visibleSelectedIds.length === 0) {
+      setShowBulkConfirm(false);
+      return;
+    }
+    setIsApplyingBulk(true);
     try {
       const res = await api.bulkUpdateTransactions({
-        transaction_ids: Array.from(selectedIds),
+        transaction_ids: visibleSelectedIds,
         category_id: Number(bulkCatId),
         create_rule: bulkCreateRule,
       });
+      setShowBulkConfirm(false);
       setSelectedIds(new Set());
       setSelectMode(false);
       setBulkCatId('');
@@ -285,7 +372,10 @@ export default function Transactions({
       await loadLedger();
       if (onDataChanged) onDataChanged();
     } catch (err) {
+      setShowBulkConfirm(false);
       setError(err.message || 'Could not update selected transactions.');
+    } finally {
+      setIsApplyingBulk(false);
     }
   };
 
@@ -382,11 +472,19 @@ export default function Transactions({
             Transactions
           </h1>
           <p className="text-[14px] text-slate-400 mt-0.5">
-            {period.label || 'All Time'}
-            {period.actual_data_start && period.actual_data_end
-              ? ` · ${formatReadableDate(period.actual_data_start)} – ${formatReadableDate(period.actual_data_end)}`
-              : ''}
-            {` · ${summary.transaction_count ?? 0} ${(summary.transaction_count ?? 0) === 1 ? 'transaction' : 'transactions'}`}
+            {isLoading && !ledger ? (
+              <span className="inline-block h-4 w-56 rounded bg-slate-800 animate-pulse align-middle" aria-label="Loading transaction count" />
+            ) : (
+              <>
+                {period.label || 'All Time'}
+                {period.actual_data_start && period.actual_data_end
+                  ? ` · ${formatReadableDate(period.actual_data_start)} – ${formatReadableDate(period.actual_data_end)}`
+                  : ''}
+                {ledger
+                  ? ` · ${summary.transaction_count ?? 0} ${(summary.transaction_count ?? 0) === 1 ? 'transaction' : 'transactions'}`
+                  : ''}
+              </>
+            )}
           </p>
         </div>
 
@@ -472,7 +570,24 @@ export default function Transactions({
         )}
       </div>
 
-      {/* Dynamic Financial Summary (Recomputed across ALL filtered transactions, NOT just current page) */}
+      {/* Dynamic Financial Summary (Skeleton while loading — never flashes AED 0.00) */}
+      {isLoading && !ledger ? (
+        <section
+          className="grid grid-cols-2 lg:grid-cols-4 gap-3.5"
+          aria-busy="true"
+          aria-label="Loading transaction summary"
+        >
+          {[0, 1, 2, 3].map((idx) => (
+            <div
+              key={idx}
+              className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg space-y-2.5 animate-pulse"
+            >
+              <div className="h-3.5 w-32 rounded bg-slate-800" />
+              <div className="h-7 w-36 rounded bg-slate-800" />
+            </div>
+          ))}
+        </section>
+      ) : (
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg">
           <span className="text-[13px] font-semibold text-slate-400 block">Purchases After Refunds</span>
@@ -505,6 +620,7 @@ export default function Transactions({
           <span className="text-[12px] text-slate-500 block mt-0.5">Bill payments (not income)</span>
         </div>
       </section>
+      )}
 
       {/* Undo Banner after bulk recategorisation */}
       {undoBanner && (
@@ -532,8 +648,22 @@ export default function Transactions({
       )}
 
       {error && (
-        <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-4 text-rose-200 text-[14px]">
-          {error}
+        <div
+          role="alert"
+          className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-4 text-rose-200 text-[14px] flex flex-wrap items-center justify-between gap-3"
+        >
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{error}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => loadLedger()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-100 text-[13px] font-semibold transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 
@@ -785,6 +915,7 @@ export default function Transactions({
         {/* Quick Transaction Type Filter Pills */}
         <div className="flex flex-wrap items-center gap-2">
           {QUICK_FILTERS.map((qf) => {
+            const hasCount = Boolean(ledger);
             const count = quickCounts[qf.id] ?? 0;
             const active = quickFilter === qf.id;
             return (
@@ -801,23 +932,25 @@ export default function Transactions({
                     : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
                 }`}
               >
-                {qf.label} ({count})
+                {hasCount ? `${qf.label} (${count})` : qf.label}
               </button>
             );
           })}
         </div>
       </section>
 
-      {/* Bulk Recategorisation Bar (when Select Mode is active) */}
-      {selectMode && selectedIds.size > 0 && (
+      {/* Bulk Recategorisation Bar (when Select Mode is active — visible rows only!) */}
+      {selectMode && visibleSelectedIds.length > 0 && (
         <div className="bg-blue-950/50 border border-blue-500/35 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">
           <span className="font-bold text-white">
-            {selectedIds.size} {selectedIds.size === 1 ? 'transaction' : 'transactions'} selected
+            {visibleSelectedIds.length}{' '}
+            {visibleSelectedIds.length === 1 ? 'transaction' : 'transactions'} selected on this page
           </span>
           <div className="flex flex-wrap items-center gap-2.5">
             <select
               value={bulkCatId}
               onChange={(e) => setBulkCatId(e.target.value)}
+              aria-label="Choose category for selected transactions"
               className="min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
             >
               <option value="">Choose category...</option>
@@ -834,12 +967,12 @@ export default function Transactions({
                 onChange={(e) => setBulkCreateRule(e.target.checked)}
                 className="accent-blue-500"
               />
-              <span>Remember rule</span>
+              <span>Remember rule for future</span>
             </label>
             <button
               type="button"
               disabled={!bulkCatId}
-              onClick={handleBulkRecategorize}
+              onClick={handleRequestBulkRecategorize}
               className="min-h-[38px] px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold disabled:opacity-45"
             >
               Apply Category
@@ -1239,6 +1372,57 @@ export default function Transactions({
           if (onDataChanged) onDataChanged();
         }}
       />
+
+      {/* Bulk Category Change Confirmation Modal */}
+      {showBulkConfirm && targetBulkCategory && visibleSelectedIds.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bulk-confirm-title"
+        >
+          <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-5 space-y-4">
+            <h2 id="bulk-confirm-title" className="text-base sm:text-lg font-bold text-white">
+              Update {visibleSelectedIds.length} selected{' '}
+              {visibleSelectedIds.length === 1 ? 'transaction' : 'transactions'} to{' '}
+              {targetBulkCategory.name}?
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Only the {visibleSelectedIds.length} currently visible selected{' '}
+              {visibleSelectedIds.length === 1 ? 'transaction' : 'transactions'} will be updated.
+              You can reverse this change immediately using Undo.
+            </p>
+            {bulkCreateRule && (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 p-3 text-xs text-amber-100 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Permanent merchant rule enabled:</strong> Future matching transactions
+                  from these merchants (and unreviewed past matches) will also be categorised as{' '}
+                  <strong>{targetBulkCategory.name}</strong>.
+                </span>
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isApplyingBulk}
+                onClick={() => setShowBulkConfirm(false)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-semibold transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isApplyingBulk}
+                onClick={handleConfirmBulkRecategorize}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold disabled:opacity-50 transition"
+              >
+                {isApplyingBulk ? 'Updating...' : 'Update'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 2-Step Protected Delete Confirmation Modal */}
       <DoubleConfirmModal

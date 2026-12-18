@@ -10,6 +10,9 @@ import {
   calculateRentChequePlan,
   calculateBudgetRuleComparison,
   generateSmartInsights,
+  detectDetailedBreakdowns,
+  applyQuickGroupUpdate,
+  hasMeaningfulCustomValues,
 } from '../src/utils/salaryCalculator.js';
 
 test('Mandatory benchmark: AED 15,000 income / AED 12,500 expenses', () => {
@@ -228,4 +231,55 @@ test('Audit #8: Negative cash flow AED 10,000 salary vs AED 12,500 expenses repo
   // Note: rentAndHousing includes utilities/internet, so subtract overlap of utilities/internet
   assert.equal(s.quickSummary.salary, 10000);
   assert.ok(quickSum >= s.totalMonthlyExpenses);
+});
+
+test('Scenario 1 & 2: Quick Calculator never wipes detailed Car EMI, annual insurance, Salik, utilities, or school fees', () => {
+  const b = createEmptyBudget();
+  b.income.salary = 18000;
+  b.housing.rentMode = 'annual';
+  b.housing.rentAmount = 60000; // 5000/mo
+  b.housing.utilities = 600;
+  b.housing.internet = 389;
+  b.transportation.fuel = 500;
+  b.transportation.carLoan = 1450;
+  b.transportation.carInsuranceAnnual = 3600; // 300/mo
+  b.transportation.salik = 120;
+  b.transportation.parking = 200;
+  b.familyEducation.schoolFeesAnnual = 24000; // 2000/mo
+
+  const beforeSummary = calculateBudgetSummary(b);
+  const flags = detectDetailedBreakdowns(b);
+  assert.equal(flags.transport, true);
+  assert.equal(flags.utilitiesMobile, true);
+  assert.equal(flags.other, true);
+
+  // Attempting Quick combined update when detailed breakdown exists MUST preserve all detailed items
+  const afterTransport = applyQuickGroupUpdate(b, 'transport', 9999);
+  assert.equal(afterTransport.transportation.carLoan, 1450);
+  assert.equal(afterTransport.transportation.carInsuranceAnnual, 3600);
+  assert.equal(afterTransport.transportation.salik, 120);
+  assert.equal(afterTransport.transportation.parking, 200);
+  assert.equal(afterTransport.transportation.fuel, 500);
+  assert.equal(calculateBudgetSummary(afterTransport).totalDebtMonthly, 1450);
+
+  const afterOther = applyQuickGroupUpdate(b, 'other', 500);
+  assert.equal(afterOther.familyEducation.schoolFeesAnnual, 24000);
+
+  // Totals remain identical across Quick and Detailed representations
+  const afterSummary = calculateBudgetSummary(afterTransport);
+  assert.equal(afterSummary.totalMonthlyExpenses, beforeSummary.totalMonthlyExpenses);
+  assert.equal(afterSummary.monthlySurplus, beforeSummary.monthlySurplus);
+
+  // Simple user with NO detailed breakdown CAN still directly enter combined amounts
+  const simple = createEmptyBudget();
+  simple.income.salary = 12000;
+  assert.equal(detectDetailedBreakdowns(simple).transport, false);
+  const simpleUpdated = applyQuickGroupUpdate(simple, 'transport', 850);
+  assert.equal(simpleUpdated.transportation.fuel, 850);
+  assert.equal(calculateBudgetSummary(simpleUpdated).quickSummary.transportation, 850);
+
+  // Confirmation protection: empty & unmodified sample need no confirmation; custom entries DO
+  assert.equal(hasMeaningfulCustomValues(createEmptyBudget(), false), false);
+  assert.equal(hasMeaningfulCustomValues(createSampleBudget(), true), false);
+  assert.equal(hasMeaningfulCustomValues(b, false), true);
 });

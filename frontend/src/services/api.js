@@ -311,8 +311,11 @@ export const api = {
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to undo payment confirmation'));
     return res.json();
   },
-  getCardsPortfolio: async (coverageMonths = 6) => {
-    const res = await apiFetch(`/cards/portfolio?coverage_months=${coverageMonths}`);
+  getCardsPortfolio: async (coverageMonths = 6, signal = null) => {
+    const res = await apiFetch(
+      `/cards/portfolio?coverage_months=${coverageMonths}`,
+      signal ? { signal } : {}
+    );
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load My Cards portfolio'));
     return res.json();
   },
@@ -510,14 +513,17 @@ export const api = {
   },
 
   // --- TRANSACTIONS ---
-  getTransactionsLedger: async (params = {}) => {
+  getTransactionsLedger: async (params = {}, signal = null) => {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([key, val]) => {
       if (val !== null && val !== undefined && val !== '' && val !== false) {
         query.append(key, String(val));
       }
     });
-    const res = await apiFetch(`/transactions/ledger?${query.toString()}`);
+    const res = await apiFetch(
+      `/transactions/ledger?${query.toString()}`,
+      signal ? { signal } : {}
+    );
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load transactions'));
     return res.json();
   },
@@ -564,14 +570,14 @@ export const api = {
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Could not remove split'));
     return res.json();
   },
-  getTransactions: async (params = {}) => {
+  getTransactions: async (params = {}, signal = null) => {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([key, val]) => {
       if (val !== null && val !== undefined && val !== '') {
         query.append(key, val);
       }
     });
-    const res = await apiFetch(`/transactions?${query.toString()}`);
+    const res = await apiFetch(`/transactions?${query.toString()}`, signal ? { signal } : {});
     if (!res.ok) throw new Error('Failed to fetch transactions');
     return res.json();
   },
@@ -619,13 +625,16 @@ export const api = {
     const query = new URLSearchParams(params).toString();
     return `${API_BASE}/transactions/export/csv${query ? '?' + query : ''}`;
   },
-  getCategorizationReview: async (params = {}) => {
+  getCategorizationReview: async (params = {}, signal = null) => {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== null && v !== undefined && v !== '') query.append(k, v);
     });
     const qs = query.toString();
-    const res = await apiFetch(`/transactions/categorization-review${qs ? '?' + qs : ''}`);
+    const res = await apiFetch(
+      `/transactions/categorization-review${qs ? '?' + qs : ''}`,
+      signal ? { signal } : {}
+    );
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load categorisation review'));
     return res.json();
   },
@@ -754,7 +763,7 @@ export const api = {
     if (!res.ok) throw new Error('Failed to fetch metric definitions');
     return res.json();
   },
-  getSummary: async (cardIdOrParams = null) => {
+  getSummary: async (cardIdOrParams = null, signal = null) => {
     const query = new URLSearchParams();
     if (cardIdOrParams && typeof cardIdOrParams === 'object') {
       Object.entries(cardIdOrParams).forEach(([k, v]) => {
@@ -764,17 +773,23 @@ export const api = {
       query.append('card_id', cardIdOrParams);
     }
     const qs = query.toString();
-    const res = await apiFetch(`/analytics/summary${qs ? '?' + qs : ''}`);
+    const res = await apiFetch(
+      `/analytics/summary${qs ? '?' + qs : ''}`,
+      signal ? { signal } : {}
+    );
     if (!res.ok) throw new Error('Failed to fetch summary');
     return res.json();
   },
-  getCategoryBreakdown: async (params = {}) => {
+  getCategoryBreakdown: async (params = {}, signal = null) => {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== null && v !== undefined && v !== '') query.append(k, v);
     });
     const queryString = query.toString();
-    const res = await apiFetch(`/analytics/category-breakdown${queryString ? '?' + queryString : ''}`);
+    const res = await apiFetch(
+      `/analytics/category-breakdown${queryString ? '?' + queryString : ''}`,
+      signal ? { signal } : {}
+    );
     if (!res.ok) throw new Error('Failed to fetch category breakdown');
     return res.json();
   },
@@ -784,7 +799,7 @@ export const api = {
     if (!res.ok) throw new Error('Failed to fetch date bounds');
     return res.json();
   },
-  getMonthlyTrends: async (cardId = null, months = null, startDate = null, endDate = null, preset = null, trendMode = null) => {
+  getMonthlyTrends: async (cardId = null, months = null, startDate = null, endDate = null, preset = null, trendMode = null, signal = null) => {
     const query = new URLSearchParams();
     if (cardId) query.append('card_id', cardId);
     if (months) query.append('months', months);
@@ -793,13 +808,19 @@ export const api = {
     if (endDate) query.append('end_date', endDate);
     if (trendMode) query.append('trend_mode', trendMode);
     const qs = query.toString();
-    const res = await apiFetch(`/analytics/monthly-trends${qs ? '?' + qs : ''}`);
+    const res = await apiFetch(
+      `/analytics/monthly-trends${qs ? '?' + qs : ''}`,
+      signal ? { signal } : {}
+    );
     if (!res.ok) throw new Error('Failed to fetch monthly trends');
     return res.json();
   },
-  getPaymentObligations: async (cardId = null) => {
+  getPaymentObligations: async (cardId = null, signal = null) => {
     const qs = cardId ? `?card_id=${cardId}` : '';
-    const res = await apiFetch(`/analytics/payment-obligations${qs}`);
+    const res = await apiFetch(
+      `/analytics/payment-obligations${qs}`,
+      signal ? { signal } : {}
+    );
     if (!res.ok) throw new Error('Failed to fetch payment obligations');
     return res.json();
   },
@@ -861,13 +882,16 @@ export const api = {
   },
 
   // --- BALANCES & BANK CHARGES (/api/finance/*) ---
-  getBalancesAndCharges: async (params = {}) => {
+  getBalancesAndCharges: async (params = {}, signal = null) => {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== null && v !== undefined && v !== '') query.append(k, v);
     });
     const qs = query.toString();
-    const res = await apiFetch(`/finance/overview${qs ? '?' + qs : ''}`);
+    const res = await apiFetch(
+      `/finance/overview${qs ? '?' + qs : ''}`,
+      signal ? { signal } : {}
+    );
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load Balances & Bank Charges'));
     return res.json();
   },
@@ -932,13 +956,16 @@ export const api = {
   },
 
   // --- PHASE 2: SAVINGS & INSIGHTS ---
-  getSavingsInsights: async ({ cardId = null, months = 6, month = null } = {}) => {
+  getSavingsInsights: async ({ cardId = null, months = 6, month = null } = {}, signal = null) => {
     const query = new URLSearchParams();
     if (cardId) query.append('card_id', cardId);
     if (months) query.append('months', months);
     if (month) query.append('month', month);
     const qs = query.toString();
-    const res = await apiFetch(`/insights/overview${qs ? '?' + qs : ''}`);
+    const res = await apiFetch(
+      `/insights/overview${qs ? '?' + qs : ''}`,
+      signal ? { signal } : {}
+    );
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load Savings & Insights'));
     return res.json();
   },

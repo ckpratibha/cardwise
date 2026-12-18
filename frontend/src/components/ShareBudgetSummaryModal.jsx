@@ -87,7 +87,7 @@ export default function ShareBudgetSummaryModal({ isOpen, onClose, summary, goal
         const excessLabel =
           summary.expenseExcessPct !== null && summary.expenseExcessPct !== undefined
             ? `Expenses exceed income by ${Number.isInteger(summary.expenseExcessPct) ? summary.expenseExcessPct : summary.expenseExcessPct.toFixed(1)}%`
-            : `Housing ratio: ${summary.housingPct.toFixed(1)}%`;
+            : `Housing & Utilities: ${summary.housingPct.toFixed(1)}%`;
         tiles.push({
           label: summary.isShortfall ? 'MONTHLY SHORTFALL' : 'TARGET SAVINGS RATE',
           value: summary.isShortfall
@@ -103,7 +103,7 @@ export default function ShareBudgetSummaryModal({ isOpen, onClose, summary, goal
               : `${formatAed(summary.monthlySurplus)}/mo potential`
             : summary.isShortfall
             ? excessLabel
-            : `Housing ratio: ${summary.housingPct.toFixed(1)}%`,
+            : `Housing & Utilities: ${summary.housingPct.toFixed(1)}%`,
           accent: summary.isShortfall ? '#f87171' : '#2dd4bf',
         });
       }

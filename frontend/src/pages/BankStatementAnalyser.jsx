@@ -1,7 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   UploadCloud,
-  FileText,
   FileSpreadsheet,
   Lock,
   Eye,

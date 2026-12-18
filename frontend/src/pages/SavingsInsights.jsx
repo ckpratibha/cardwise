@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Sparkles,
   TrendingUp,
@@ -9,22 +9,14 @@ import {
   ChevronUp,
   Calendar,
   CalendarClock,
-  Receipt,
-  Repeat,
-  Target,
   PiggyBank,
-  Bell,
-  CreditCard,
   Info,
   X,
   Plus,
   Check,
-  Trash2,
   ArrowRight,
   UploadCloud,
   RotateCcw,
-  ShieldCheck,
-  Layers,
   Tag,
 } from 'lucide-react';
 import {
@@ -262,16 +254,41 @@ export default function SavingsInsights({
 
   // Shared drilldown modal
   const [drilldown, setDrilldown] = useState(null);
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef(null);
+  const prevCardIdRef = useRef(selectedCardId);
+
+  useEffect(() => {
+    if (prevCardIdRef.current !== selectedCardId) {
+      prevCardIdRef.current = selectedCardId;
+      setData(null);
+    }
+  }, [selectedCardId]);
 
   const loadInsights = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    if (abortRef.current) {
+      try {
+        abortRef.current.abort();
+      } catch {
+        // ignore
+      }
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setIsLoading(true);
     setError('');
     try {
-      const res = await api.getSavingsInsights({
-        cardId: selectedCardId || null,
-        months: monthsWindow,
-        month: selectedMonth || null,
-      });
+      const res = await api.getSavingsInsights(
+        {
+          cardId: selectedCardId || null,
+          months: monthsWindow,
+          month: selectedMonth || null,
+        },
+        controller.signal
+      );
+      if (seq !== requestSeqRef.current) return;
       setData(res);
       // Hydrate simulator from server-saved plan
       const sp = res?.savings_plan;
@@ -287,14 +304,26 @@ export default function SavingsInsights({
         );
       }
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== requestSeqRef.current) return;
       setError(err.message || 'Could not load Savings & Insights.');
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [selectedCardId, monthsWindow, selectedMonth]);
 
   useEffect(() => {
     loadInsights();
+    return () => {
+      if (abortRef.current) {
+        try {
+          abortRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+    };
   }, [loadInsights]);
 
   // Dynamic live calculations for Interactive Savings Simulator

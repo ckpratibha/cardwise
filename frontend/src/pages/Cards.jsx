@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   LayoutGrid,
   List,
@@ -73,21 +73,45 @@ export default function Cards({
   const [detailsModal, setDetailsModal] = useState({ open: false, cardId: null, tab: 'overview' });
   const [busyCardId, setBusyCardId] = useState(null);
 
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef(null);
+
   const loadPortfolio = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    if (abortRef.current) {
+      try {
+        abortRef.current.abort();
+      } catch {
+        // ignore
+      }
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
     setIsLoading(true);
     setError('');
     try {
-      const data = await api.getCardsPortfolio(coverageMonths);
+      const data = await api.getCardsPortfolio(coverageMonths, controller.signal);
+      if (seq !== requestSeqRef.current) return;
       setPortfolio(data);
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== requestSeqRef.current) return;
       setError(err.message || 'Failed to load My Cards portfolio.');
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) setIsLoading(false);
     }
   }, [coverageMonths]);
 
   useEffect(() => {
     loadPortfolio();
+    return () => {
+      if (abortRef.current) {
+        try {
+          abortRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+    };
   }, [loadPortfolio, rawCardsProp.length]);
 
   const switchViewMode = (mode) => {
@@ -250,8 +274,19 @@ export default function Cards({
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-[14px]">
-          {error}
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-[14px] flex flex-wrap items-center justify-between gap-3"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => loadPortfolio()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-100 text-[13px] font-semibold transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 
