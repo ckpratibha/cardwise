@@ -26,10 +26,15 @@ import {
   HelpCircle,
   MessageSquare,
   FileSpreadsheet,
+  BarChart3,
+  Calculator,
 } from 'lucide-react';
 import LegalModal from '../components/LegalModal';
 import { FREE_TOOLS } from '../data/freeTools';
+import { computeDemoScopeMetrics } from '../data/demoData';
 import { trackConversionEvent } from '../utils/analytics';
+
+const HERO_DEMO_METRICS = computeDemoScopeMetrics('all');
 
 const UAE_BANKS = [
   {
@@ -408,11 +413,18 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo, onO
             </button>
             <button
               type="button"
-              onClick={() => handleStartFree('landing_nav')}
+              onClick={() => handleStartFree('landing_nav_create_account')}
+              className="hidden md:inline-flex items-center justify-center min-h-[40px] px-3 py-2 rounded-xl border border-slate-700 hover:border-blue-500/50 text-xs font-semibold text-slate-200 hover:text-white hover:bg-slate-800/80 transition whitespace-nowrap"
+            >
+              Create Free Account
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenTool('/bank-statement-analyser')}
               className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-600/30 transition active:scale-95 whitespace-nowrap"
             >
-              <span className="sm:hidden">Start Free</span>
-              <span className="hidden sm:inline">Analyse Free</span>
+              <span className="sm:hidden">Analyse Free</span>
+              <span className="hidden sm:inline">Analyse My Statement Free</span>
               <ArrowRight className="w-3.5 h-3.5 shrink-0" />
             </button>
 
@@ -484,7 +496,14 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo, onO
               </button>
               <button
                 type="button"
-                onClick={() => handleStartFree('landing_mobile_nav')}
+                onClick={() => handleStartFree('landing_mobile_nav_register')}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm font-semibold text-white transition whitespace-nowrap"
+              >
+                Create Free Account
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenTool('/bank-statement-analyser')}
                 className="w-full min-h-[44px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-bold text-white shadow-lg shadow-blue-600/25 transition whitespace-nowrap"
               >
                 Analyse My Statement Free
@@ -518,18 +537,28 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo, onO
 
             {/* Primary & Secondary CTAs */}
             <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => handleStartFree('landing_hero')}
+              <a
+                href="/bank-statement-analyser"
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleOpenTool('/bank-statement-analyser');
+                }}
                 className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold shadow-xl shadow-blue-600/30 transition active:scale-95 whitespace-nowrap"
               >
                 <span>Analyse My Statement Free</span>
                 <ArrowRight className="w-4 h-4 shrink-0" />
+              </a>
+              <button
+                type="button"
+                onClick={() => handleStartFree('landing_hero')}
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-blue-500/50 text-slate-100 text-sm font-semibold transition active:scale-95 whitespace-nowrap"
+              >
+                <span>Create Free Account</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleOpenDemo('landing_hero')}
-                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-blue-500/50 text-slate-100 text-sm font-semibold transition active:scale-95 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-4 py-3 rounded-xl bg-slate-950/70 hover:bg-slate-900 border border-slate-800 hover:border-blue-500/40 text-blue-300 text-sm font-semibold transition active:scale-95 whitespace-nowrap"
               >
                 <PlayCircle className="w-4 h-4 text-blue-400 shrink-0" />
                 <span>Explore Live Demo</span>
@@ -567,14 +596,14 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo, onO
                 </span>
               </div>
 
-              {/* KPI Row (100% synthetic sample figures, responsive stack on tiny screens) */}
+              {/* KPI Row (100% synthetic sample figures synced with /demo) */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">
                     Monthly Spend
                   </span>
                   <span className="text-base font-mono font-black text-white mt-1 block tabular-nums whitespace-nowrap">
-                    AED 13,506.35
+                    AED {HERO_DEMO_METRICS.kpis.monthlySpend.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                   <span className="text-[10px] text-emerald-400 font-semibold">3 sample cards</span>
                 </div>
@@ -583,7 +612,7 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo, onO
                     Finance &amp; Charges
                   </span>
                   <span className="text-base font-mono font-black text-rose-300 mt-1 block tabular-nums whitespace-nowrap">
-                    AED 551.28
+                    AED {HERO_DEMO_METRICS.kpis.financeTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                   <span className="text-[10px] text-slate-400">Interest, fees &amp; VAT</span>
                 </div>
@@ -592,7 +621,7 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo, onO
                     Active EMIs
                   </span>
                   <span className="text-base font-mono font-black text-purple-200 mt-1 block tabular-nums whitespace-nowrap">
-                    AED 1,625.00
+                    AED {HERO_DEMO_METRICS.kpis.emiMonthly.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                   <span className="text-[10px] text-purple-300/80">3 monthly plans</span>
                 </div>
@@ -612,7 +641,7 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo, onO
                       Total Payment Due
                     </span>
                     <span className="font-mono font-black text-white tabular-nums whitespace-nowrap">
-                      AED 6,420.50
+                      AED {HERO_DEMO_METRICS.cards[0].statement_total_due.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </span>
                   </div>
                 </div>
@@ -657,6 +686,138 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo, onO
                 <ArrowRight className="w-3.5 h-3.5 shrink-0" />
               </button>
             </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Prominent Free Public Tools Strip (Directly Below Hero — No Registration Required) */}
+      <section
+        id="free-tools"
+        aria-label="Free UAE personal finance tools"
+        className="py-10 sm:py-14 px-4 sm:px-6 border-t border-slate-800/80 bg-gradient-to-b from-slate-900/50 to-transparent"
+      >
+        <div className="max-w-6xl mx-auto space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold uppercase tracking-wider">
+                Free Tools • No Sign-Up Required
+              </span>
+              <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+                Try CardWise Free Tools Instantly
+              </h2>
+            </div>
+            <a
+              href="/free-tools"
+              onClick={(e) => {
+                e.preventDefault();
+                handleOpenTool('/free-tools');
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 whitespace-nowrap"
+            >
+              <span>View All Free Tools</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </a>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+            <a
+              href="/bank-statement-to-excel"
+              onClick={(e) => {
+                e.preventDefault();
+                handleOpenTool('/bank-statement-to-excel');
+              }}
+              className="group p-5 rounded-2xl bg-slate-900/90 hover:bg-slate-900 border border-slate-800 hover:border-emerald-500/50 shadow-xl transition flex flex-col justify-between gap-4"
+            >
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                    <FileSpreadsheet className="w-5 h-5" />
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold uppercase">
+                    Free
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white group-hover:text-emerald-300 transition">
+                    PDF Bank Statement to Excel
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                    Convert UAE bank account and credit card PDF statements into clean, reconciled
+                    Excel (.xlsx) and CSV files in seconds.
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-400 group-hover:translate-x-0.5 transition">
+                <span>Convert PDF Free</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </span>
+            </a>
+
+            <a
+              href="/bank-statement-analyser"
+              onClick={(e) => {
+                e.preventDefault();
+                handleOpenTool('/bank-statement-analyser');
+              }}
+              className="group p-5 rounded-2xl bg-slate-900/90 hover:bg-slate-900 border border-blue-500/35 hover:border-blue-400/60 shadow-xl transition flex flex-col justify-between gap-4"
+            >
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="w-11 h-11 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400">
+                    <BarChart3 className="w-5 h-5" />
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-blue-500/15 border border-blue-500/30 text-blue-300 text-[10px] font-bold uppercase">
+                    Most Popular
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white group-hover:text-blue-300 transition">
+                    Free Bank Statement Analyser
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                    Upload PDF, Excel, or CSV statements to uncover spending categories, top
+                    merchants, bank charges, and savings insights without signing up.
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-400 group-hover:translate-x-0.5 transition">
+                <span>Analyse Statement Free</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </span>
+            </a>
+
+            <a
+              href="/uae-salary-savings-calculator"
+              onClick={(e) => {
+                e.preventDefault();
+                handleOpenTool('/uae-salary-savings-calculator');
+              }}
+              className="group p-5 rounded-2xl bg-slate-900/90 hover:bg-slate-900 border border-slate-800 hover:border-teal-500/50 shadow-xl transition flex flex-col justify-between gap-4"
+            >
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="w-11 h-11 rounded-xl bg-teal-500/15 border border-teal-500/30 flex items-center justify-center text-teal-400">
+                    <Calculator className="w-5 h-5" />
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-teal-500/15 border border-teal-500/30 text-teal-300 text-[10px] font-bold uppercase">
+                    100% Local
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white group-hover:text-teal-300 transition">
+                    UAE Salary &amp; Savings Calculator
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                    Plan your UAE monthly budget, rent cheques, emergency fund, remittances, and
+                    5-year savings projections in AED.
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-400 group-hover:translate-x-0.5 transition">
+                <span>Calculate Savings Free</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </span>
+            </a>
           </div>
         </div>
       </section>
@@ -1080,17 +1241,27 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo, onO
                 installment plans (EMIs), finance charges, and payment due reminders.
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-1">
+                <a
+                  href="/bank-statement-analyser"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleOpenTool('/bank-statement-analyser');
+                  }}
+                  className="inline-flex items-center min-h-[40px] px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition whitespace-nowrap"
+                >
+                  Analyse My Statement Free
+                </a>
                 <button
                   type="button"
                   onClick={() => handleStartFree('landing_footer')}
-                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition whitespace-nowrap"
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold transition whitespace-nowrap"
                 >
-                  Analyse My Statement Free
+                  Create Free Account
                 </button>
                 <button
                   type="button"
                   onClick={() => handleOpenDemo('landing_footer')}
-                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-semibold transition whitespace-nowrap"
+                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 text-xs font-semibold transition whitespace-nowrap"
                 >
                   Live Demo
                 </button>

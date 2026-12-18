@@ -106,6 +106,7 @@ export default function Dashboard({
   const [recentTransactions, setRecentTransactions] = useState([]);
   const [installmentTransactions, setInstallmentTransactions] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   // Interactive UI panels / modals
   const [showBreakdown, setShowBreakdown] = useState(false);
@@ -122,6 +123,7 @@ export default function Dashboard({
 
   const loadDashboardData = useCallback(async () => {
     setIsLoading(true);
+    setLoadError('');
     try {
       const qParams = buildAnalyticsQueryParams(dateRange, selectedCardId);
 
@@ -172,6 +174,10 @@ export default function Dashboard({
       setRecentTransactions(periodTxs.filter((tx) => !isInst(tx)).slice(0, 5));
     } catch (err) {
       console.error('Failed to load dashboard:', err);
+      setLoadError(
+        err?.message ||
+          'We could not load your latest financial figures right now. Your saved cards and statements are unaffected.'
+      );
     } finally {
       setIsLoading(false);
     }
@@ -233,27 +239,40 @@ export default function Dashboard({
       ? exceededBudgets.slice(0, 3)
       : budgetRows.sort((a, b) => b.spent - a.spent).slice(0, 3);
 
-  // Payment attention summary (accurate status counts — never label overdue as "due within 7 days")
+  // Payment attention summary (never claim "all up to date" while statement balances remain due)
   const topUrgentPayments = paymentData?.top_urgent || [];
   const allObligations = paymentData?.obligations || [];
   const statusCounts = paymentData?.status_counts || {};
-  const pastDueCount =
-    (statusCounts.confirmed_overdue || 0) + (statusCounts.past_due_unconfirmed || 0);
+  const confirmedOverdueCount = statusCounts.confirmed_overdue || 0;
+  const unconfirmedPastDueCount = statusCounts.past_due_unconfirmed || 0;
+  const pastDueCount = confirmedOverdueCount + unconfirmedPastDueCount;
   const dueSoonCount =
     (statusCounts.due_today || 0) + (statusCounts.due_within_7_days || 0);
+  const minimumCoveredCount = statusCounts.minimum_paid || 0;
+  const partiallyPaidCount = statusCounts.partially_paid || 0;
+  const upcomingCount = statusCounts.upcoming || 0;
+  const fullyPaidCount = (statusCounts.fully_paid || 0) + (statusCounts.no_balance_due || 0);
+  const remainingStatementDueTotal = Number(paymentData?.totals?.remaining_statement_due_aed || 0);
+  const hasMinimumOrPartialRisk =
+    (minimumCoveredCount > 0 || partiallyPaidCount > 0) && remainingStatementDueTotal > 0.01;
 
-  let paymentHeadline = 'All card payments are up to date';
+  let paymentHeadline = 'No confirmed overdue payments.';
   if (pastDueCount > 0 && dueSoonCount > 0) {
-    paymentHeadline = `${pastDueCount} past due · ${dueSoonCount} due within 7 days`;
+    paymentHeadline = `${pastDueCount} past due · ${dueSoonCount} upcoming due within 7 days`;
   } else if (pastDueCount > 0) {
-    paymentHeadline =
-      statusCounts.confirmed_overdue > 0
-        ? `${pastDueCount} ${pastDueCount === 1 ? 'card' : 'cards'} past due`
-        : `${pastDueCount} ${pastDueCount === 1 ? 'card' : 'cards'} past due — payment unconfirmed`;
+    if (confirmedOverdueCount > 0 && unconfirmedPastDueCount > 0) {
+      paymentHeadline = `${confirmedOverdueCount} confirmed overdue · ${unconfirmedPastDueCount} unconfirmed payment status`;
+    } else if (confirmedOverdueCount > 0) {
+      paymentHeadline = `${confirmedOverdueCount} ${confirmedOverdueCount === 1 ? 'card' : 'cards'} confirmed overdue`;
+    } else {
+      paymentHeadline = `${unconfirmedPastDueCount} ${unconfirmedPastDueCount === 1 ? 'card' : 'cards'} past due — unconfirmed payment status`;
+    }
   } else if (dueSoonCount > 0) {
-    paymentHeadline = `${dueSoonCount} ${dueSoonCount === 1 ? 'card' : 'cards'} due within 7 days`;
-  } else if ((statusCounts.partially_paid || 0) > 0) {
-    paymentHeadline = `${statusCounts.partially_paid} ${statusCounts.partially_paid === 1 ? 'card' : 'cards'} partially paid`;
+    paymentHeadline = `${dueSoonCount} upcoming ${dueSoonCount === 1 ? 'obligation' : 'obligations'} due within 7 days`;
+  } else if (remainingStatementDueTotal > 0.01) {
+    paymentHeadline = 'No confirmed overdue payments.';
+  } else if (allObligations.length > 0) {
+    paymentHeadline = 'No confirmed overdue payments — all statement balances paid.';
   }
 
   // Build top 3 prioritised actionable insights (NEVER show empty "0 subscriptions" filler!)
@@ -374,6 +393,8 @@ export default function Dashboard({
   const plannerDisjoint = paymentData?.planner?.disjoint_windows || {};
   const plannerCum = paymentData?.planner?.cumulative_upcoming || {};
 
+  const isInitialLoading = isLoading && !summary;
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* 1. Greeting, Data Freshness, Statement Coverage & Date Selector */}
@@ -384,22 +405,28 @@ export default function Dashboard({
               Welcome back, {firstName}
             </h1>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] sm:text-sm text-slate-400 mt-1">
-              <span className="inline-flex items-center gap-1.5">
-                <Clock className="w-4 h-4 text-blue-400 shrink-0" />
-                {formatRelativeFreshness(summary?.latest_import_at)}
-              </span>
-              {coverage.cards_expected_count > 0 && (
-                <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[13px] font-semibold border ${
-                    coverage.is_complete_coverage
-                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                      : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
-                  }`}
-                >
-                  <span>
-                    {coverage.cards_covered_count} of {coverage.cards_expected_count} cards covered
+              {isInitialLoading ? (
+                <span className="inline-block h-4 w-52 rounded bg-slate-800 animate-pulse" aria-label="Loading statement status" />
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-blue-400 shrink-0" />
+                    {formatRelativeFreshness(summary?.latest_import_at)}
                   </span>
-                </span>
+                  {coverage.cards_expected_count > 0 && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[13px] font-semibold border ${
+                        coverage.is_complete_coverage
+                          ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                          : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                      }`}
+                    >
+                      <span>
+                        {coverage.cards_covered_count} of {coverage.cards_expected_count} cards covered
+                      </span>
+                    </span>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -447,7 +474,65 @@ export default function Dashboard({
         )}
       </section>
 
+      {/* Error banner (distinct from confirmed zero so delayed/failed API responses never look like missing data) */}
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-4 flex flex-wrap items-center justify-between gap-3 text-[14px] text-rose-100"
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadDashboardData}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-100 text-[13px] font-semibold transition shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
+
       {/* 2. Four Primary Financial Summary Cards + Expandable Breakdown */}
+      {isInitialLoading ? (
+        <section className="space-y-4" aria-busy="true" aria-label="Loading financial overview">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4 animate-pulse"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="h-3.5 w-28 rounded bg-slate-800" />
+                  <div className="h-8 w-8 rounded-xl bg-slate-800" />
+                </div>
+                <div className="h-7 w-40 rounded bg-slate-800" />
+                <div className="h-3.5 w-32 rounded bg-slate-800/80" />
+              </div>
+            ))}
+          </div>
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-3 animate-pulse">
+            <div className="flex items-center justify-between">
+              <div className="h-5 w-40 rounded bg-slate-800" />
+              <div className="h-5 w-16 rounded bg-slate-800" />
+            </div>
+            <div className="h-2.5 w-full rounded-full bg-slate-800" />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="h-4 w-44 rounded bg-slate-800" />
+              <div className="h-4 w-44 rounded bg-slate-800" />
+              <div className="h-4 w-44 rounded bg-slate-800" />
+            </div>
+          </div>
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-3 animate-pulse">
+            <div className="h-5 w-52 rounded bg-slate-800" />
+            <div className="h-14 w-full rounded-xl bg-slate-800/70" />
+            <div className="h-14 w-full rounded-xl bg-slate-800/70" />
+          </div>
+        </section>
+      ) : (
+        <>
       <section className="space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {/* KPI 1: Outstanding Balance (Point-in-time) */}
@@ -730,17 +815,55 @@ export default function Dashboard({
                   As of {formatDueDateShort(paymentData?.as_of_date)}
                 </span>
               </div>
-              <p className="text-[14px] text-slate-400 mt-1">
-                {paymentHeadline} · Remaining due:{' '}
-                <span className="font-mono font-semibold text-white">
-                  {formatAed(paymentData?.totals?.remaining_statement_due_aed, hideAmounts)}
-                </span>{' '}
-                (original:{' '}
-                <span className="font-mono text-slate-300">
-                  {formatAed(paymentData?.totals?.original_statement_due_aed, hideAmounts)}
-                </span>
-                )
+              <p className="text-[14px] text-slate-300 mt-1 font-medium">
+                {paymentHeadline}
               </p>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-slate-400 mt-1">
+                <span>
+                  Remaining statement balance:{' '}
+                  <span className="font-mono font-semibold text-white">
+                    {formatAed(paymentData?.totals?.remaining_statement_due_aed, hideAmounts)}
+                  </span>
+                </span>
+                <span>
+                  Original statement due:{' '}
+                  <span className="font-mono text-slate-300">
+                    {formatAed(paymentData?.totals?.original_statement_due_aed, hideAmounts)}
+                  </span>
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 mt-2 text-[12px]">
+                {minimumCoveredCount > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30 font-semibold">
+                    {minimumCoveredCount} minimum payment covered
+                  </span>
+                )}
+                {partiallyPaidCount > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-500/35 font-semibold">
+                    {partiallyPaidCount} partially paid
+                  </span>
+                )}
+                {upcomingCount > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-200 border border-slate-700 font-semibold">
+                    {upcomingCount} upcoming obligation{upcomingCount === 1 ? '' : 's'}
+                  </span>
+                )}
+                {unconfirmedPastDueCount > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold">
+                    {unconfirmedPastDueCount} unconfirmed payment status
+                  </span>
+                )}
+                {confirmedOverdueCount > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 font-semibold">
+                    {confirmedOverdueCount} confirmed overdue
+                  </span>
+                )}
+                {fullyPaidCount > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">
+                    {fullyPaidCount} full statement balance paid
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -770,12 +893,51 @@ export default function Dashboard({
             </div>
           </div>
 
+          {hasMinimumOrPartialRisk && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 flex items-start gap-2.5 text-[13px] text-amber-100">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                Minimum payment is covered on{' '}
+                {minimumCoveredCount + partiallyPaidCount === 1
+                  ? '1 card'
+                  : `${minimumCoveredCount + partiallyPaidCount} cards`}{' '}
+                with{' '}
+                <strong className="font-mono text-white">
+                  {formatAed(remainingStatementDueTotal, hideAmounts)}
+                </strong>{' '}
+                remaining statement balance. Paying only the minimum may result in additional financing charges.
+              </span>
+            </div>
+          )}
+
           {/* Top 3 Most Urgent Compact Rows */}
           {topUrgentPayments.length === 0 ? (
-            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-4 py-3 flex items-center gap-2.5 text-[14px] text-emerald-200">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>No urgent or unconfirmed past-due payments right now.</span>
-            </div>
+            remainingStatementDueTotal > 0.01 ? (
+              <div className="rounded-xl bg-blue-500/10 border border-blue-500/25 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[14px] text-blue-100">
+                <div className="flex items-center gap-2.5">
+                  <Info className="w-4 h-4 text-blue-400 shrink-0" />
+                  <span>
+                    No confirmed overdue payments. Remaining statement balance across upcoming or minimum-covered cards:{' '}
+                    <strong className="font-mono text-white">
+                      {formatAed(remainingStatementDueTotal, hideAmounts)}
+                    </strong>
+                    .
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsAllPaymentsOpen(true)}
+                  className="text-[13px] font-semibold text-blue-300 hover:text-blue-200 underline underline-offset-2 shrink-0"
+                >
+                  Inspect all balances
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-4 py-3 flex items-center gap-2.5 text-[14px] text-emerald-200">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>No confirmed overdue payments — all current statement balances are paid.</span>
+              </div>
+            )
           ) : (
             <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
               {topUrgentPayments.map((item) => {
@@ -1434,6 +1596,8 @@ export default function Dashboard({
           )}
         </div>
       </section>
+        </>
+      )}
 
       {/* Modals */}
       <CategorizationReviewModal

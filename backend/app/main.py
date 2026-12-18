@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import inspect, text
+from . import config as app_config
 from .config import CORS_ORIGINS, APP_ENV
 from .database import engine, Base, SessionLocal
 from .models import Category, CreditCard, PendingStatement
@@ -200,41 +201,89 @@ if os.path.isdir(SAMPLE_DIR):
 
 # Mount frontend production dist if built
 FRONTEND_DIST = os.path.join(PROJECT_ROOT, "frontend", "dist")
+
+
+def _get_public_site_url() -> str:
+    return (app_config.PUBLIC_SITE_URL or "https://cardwise-production-b72411c3.up.railway.app").rstrip("/")
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+def serve_dynamic_sitemap():
+    """Serve sitemap.xml using the configured PUBLIC_SITE_URL (never listing private/unavailable routes)."""
+    from fastapi.responses import Response as _Resp
+
+    base = _get_public_site_url()
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"  <url><loc>{base}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>\n"
+        f"  <url><loc>{base}/free-tools</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n"
+        f"  <url><loc>{base}/bank-statement-to-excel</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n"
+        f"  <url><loc>{base}/bank-statement-analyser</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n"
+        f"  <url><loc>{base}/uae-salary-savings-calculator</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n"
+        f"  <url><loc>{base}/demo</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>\n"
+        "</urlset>\n"
+    )
+    return _Resp(content=xml, media_type="application/xml; charset=utf-8")
+
+
+@app.get("/robots.txt", include_in_schema=False)
+def serve_dynamic_robots():
+    """Serve robots.txt keeping all API endpoints & private financial reports out of search indexes."""
+    from fastapi.responses import Response as _Resp
+
+    base = _get_public_site_url()
+    txt = (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /api/\n"
+        "Disallow: /sample_statements/\n"
+        f"Sitemap: {base}/sitemap.xml\n"
+    )
+    return _Resp(content=txt, media_type="text/plain; charset=utf-8")
+
+
 if os.path.isdir(FRONTEND_DIST):
+    _HOME_SEO_TITLE = "CardWise | UAE Credit Card Statement Analyser & Expense Tracker"
+    _HOME_SEO_DESC = (
+        "Upload your UAE credit card statements from 11 supported banks and discover where you spend, "
+        "what your bank charges you in interest and fees, active EMIs, and upcoming payment dates in AED."
+    )
+    _DEMO_SEO_TITLE = "CardWise Interactive Demo | Explore UAE Credit Card Analytics"
+    _DEMO_SEO_DESC = (
+        "Explore CardWise interactively with fictional UAE credit card sample data: monthly spend, "
+        "EMIs, finance charges, subscriptions, and payment dates with no registration required."
+    )
     _CONVERTER_SEO_TITLE = "Free PDF Bank Statement to Excel Converter UAE | CardWise"
     _CONVERTER_SEO_DESC = (
         "Convert supported UAE bank and credit card statement PDFs to Excel or CSV for free. "
         "Organised transactions and expense categories. No registration required."
     )
-    _CONVERTER_CANONICAL = "https://cardwise-production-b72411c3.up.railway.app/bank-statement-to-excel"
-
     _ANALYSER_SEO_TITLE = "Free Bank Statement Analyser UAE | Expense Tracker & Spending Report | CardWise"
     _ANALYSER_SEO_DESC = (
         "Upload your bank or credit card statement and discover your spending categories, "
         "top merchants and bank charges. Free analysis without registration."
     )
-    _ANALYSER_CANONICAL = "https://cardwise-production-b72411c3.up.railway.app/bank-statement-analyser"
-
     _SALARY_SEO_TITLE = "UAE Salary & Savings Calculator | Dubai Monthly Budget Calculator"
     _SALARY_SEO_DESC = (
         "Calculate your monthly expenses, savings and future financial goals in the UAE. "
         "Free salary, rent and budget calculator for UAE residents."
     )
-    _SALARY_CANONICAL = "https://cardwise-production-b72411c3.up.railway.app/uae-salary-savings-calculator"
-
     _TOOLS_HUB_SEO_TITLE = "Free UAE Personal Finance Tools | CardWise"
     _TOOLS_HUB_SEO_DESC = (
         "Free UAE financial tools with no registration required: PDF Bank Statement to Excel Converter, "
         "Bank Statement Expense Analyser, and UAE Salary & Savings Calculator."
     )
-    _TOOLS_HUB_CANONICAL = "https://cardwise-production-b72411c3.up.railway.app/free-tools"
 
-    def _render_seo_spa(title: str, desc: str, canonical: str):
+    def _render_seo_spa(title: str, desc: str, path: str):
         index_path = os.path.join(FRONTEND_DIST, "index.html")
+        base = _get_public_site_url()
+        canonical = f"{base}/" if path in ("", "/") else f"{base}/{path.lstrip('/')}"
         try:
             with open(index_path, "r", encoding="utf-8") as f:
                 html = f.read()
             import re as _re
+            html = html.replace("https://cardwise-production-b72411c3.up.railway.app", base)
             html = _re.sub(r"<title>.*?</title>", f"<title>{title}</title>", html, count=1, flags=_re.S)
             html = _re.sub(
                 r'<meta\s+name="description"\s+content="[^"]*"\s*/?>',
@@ -270,24 +319,28 @@ if os.path.isdir(FRONTEND_DIST):
         except Exception:
             return FileResponse(index_path)
 
+    @app.get("/", include_in_schema=False)
+    def serve_home_spa():
+        return _render_seo_spa(_HOME_SEO_TITLE, _HOME_SEO_DESC, "/")
+
     @app.get("/demo", include_in_schema=False)
     def serve_demo_spa():
-        return FileResponse(os.path.join(FRONTEND_DIST, "index.html"))
+        return _render_seo_spa(_DEMO_SEO_TITLE, _DEMO_SEO_DESC, "/demo")
 
     @app.get("/bank-statement-to-excel", include_in_schema=False)
     def serve_converter_spa():
-        return _render_seo_spa(_CONVERTER_SEO_TITLE, _CONVERTER_SEO_DESC, _CONVERTER_CANONICAL)
+        return _render_seo_spa(_CONVERTER_SEO_TITLE, _CONVERTER_SEO_DESC, "/bank-statement-to-excel")
 
     @app.get("/bank-statement-analyser", include_in_schema=False)
     def serve_analyser_spa():
-        return _render_seo_spa(_ANALYSER_SEO_TITLE, _ANALYSER_SEO_DESC, _ANALYSER_CANONICAL)
+        return _render_seo_spa(_ANALYSER_SEO_TITLE, _ANALYSER_SEO_DESC, "/bank-statement-analyser")
 
     @app.get("/uae-salary-savings-calculator", include_in_schema=False)
     def serve_salary_calc_spa():
-        return _render_seo_spa(_SALARY_SEO_TITLE, _SALARY_SEO_DESC, _SALARY_CANONICAL)
+        return _render_seo_spa(_SALARY_SEO_TITLE, _SALARY_SEO_DESC, "/uae-salary-savings-calculator")
 
     @app.get("/free-tools", include_in_schema=False)
     def serve_free_tools_hub_spa():
-        return _render_seo_spa(_TOOLS_HUB_SEO_TITLE, _TOOLS_HUB_SEO_DESC, _TOOLS_HUB_CANONICAL)
+        return _render_seo_spa(_TOOLS_HUB_SEO_TITLE, _TOOLS_HUB_SEO_DESC, "/free-tools")
 
     app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")

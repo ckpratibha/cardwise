@@ -895,15 +895,73 @@ def _resolve_yearless_date(
 
 _ACCT_SKIP_LINE_RE = re.compile(
     r"\b(opening\s+balance|closing\s+balance|balance\s+brought\s+forward|balance\s+carried\s+forward|"
-    r"brought\s+forward|carried\s+forward|b/f\s+balance|c/f\s+balance|"
+    r"brought\s+forward|carried\s+forward|b/f\s+balance|c/f\s+balance|balance\s+b/f|balance\s+c/f|"
     r"total\s+debits?|total\s+credits?|total\s+withdrawals?|total\s+deposits?|"
     r"transaction\s+date|value\s+date|description|particulars|running\s+balance|"
     r"account\s+summary|statement\s+summary|statement\s+of\s+account|statement\s+period|"
-    r"page\s+\d+\s+of\s+\d+|iban|account\s+number|account\s+currency|branch\s+name|"
+    r"current\s+account\s+statement|savings\s+account\s+statement|credit\s+card\s+statement|"
+    r"covered\s+card\s+statement|account\s+holder|cardholder\s*:|statement\s+issue\s+date|"
+    r"bank\s+pjsc|bank\s+p\.j\.s\.c|islamic\s+bank\s+pjsc|central\s+bank\s+of\s+the\s+uae|"
+    r"page\s+\d+\s+of\s+\d+|page\s+\d+\b|continued\s+(?:on|from)\s+(?:next|previous)\s+page|"
+    r"iban|account\s+number|account\s+currency|branch\s+name|p\.o\.?\s*box|"
     r"for\s+enquiries|please\s+notify|terms\s+and\s+conditions|this\s+is\s+a\s+computer\s+generated|"
     r"end\s+of\s+statement|credit\s+limit|available\s+balance|ledger\s+balance)\b",
     re.IGNORECASE,
 )
+
+_PAGE_NUM_ONLY_RE = re.compile(r"^(?:page\s*)?\d+\s*(?:of|/)\s*\d+$|^-\s*\d+\s*-$", re.IGNORECASE)
+_TABLE_COL_HEADER_RE = re.compile(
+    r"\bdate\b.*\b(description|particulars|narration|details|debit|credit|amount|balance)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_chrome_line(ln: str) -> str:
+    s = re.sub(r"\bpage\s+\d+\s*(?:of\s*\d+)?\b", "page #", (ln or "").strip().lower())
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _detect_repeated_page_chrome(pages_data: List[Dict[str, Any]]) -> set:
+    """
+    Identify repeated page headers and footers across multi-page statements
+    (lines appearing near the top or bottom of >= 2 distinct pages).
+    """
+    if len(pages_data) < 2:
+        return set()
+    counts: Dict[str, int] = defaultdict(int)
+    for pdata in pages_data:
+        lines = [ln.strip() for ln in (pdata.get("text") or "").splitlines() if ln.strip()]
+        if not lines:
+            continue
+        edge_lines = set()
+        for ln in lines[:6] + lines[-5:]:
+            # Never treat a real dated transaction row as repeated chrome
+            if _LEADING_DATE_RE.match(ln) and _AMOUNT_TOKEN_RE.search(ln):
+                continue
+            norm = _normalize_chrome_line(ln)
+            if len(norm) >= 4:
+                edge_lines.add(norm)
+        for norm in edge_lines:
+            counts[norm] += 1
+    return {norm for norm, cnt in counts.items() if cnt >= 2}
+
+
+def _is_non_continuation_chrome(ln: str, repeated_chrome: set) -> bool:
+    s = (ln or "").strip()
+    if not s:
+        return True
+    if _PAGE_NUM_ONLY_RE.match(s):
+        return True
+    if _ACCT_SKIP_LINE_RE.search(s):
+        return True
+    if _TABLE_COL_HEADER_RE.search(s):
+        return True
+    if _normalize_chrome_line(s) in repeated_chrome:
+        return True
+    if re.match(r"^(?:page\s+\d+|continued|subtotal|sub-total|carried\s+forward|brought\s+forward|\*+|-+|_+)$", s, re.IGNORECASE):
+        return True
+    return False
 
 _LEADING_DATE_RE = re.compile(
     r"^(\d{1,2}[/\-.]\d{1,2}(?:[/\-.]\d{2,4})?|\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}|"
@@ -1150,14 +1208,22 @@ def _extract_bank_account_from_text(
     prev_bal = opening_balance
     seen_running_bal = False
     seen_dr_cr = False
+    repeated_chrome = _detect_repeated_page_chrome(pages_data)
 
-    for pdata in pages_data:
+    for p_idx, pdata in enumerate(pages_data):
         page_num = pdata["page_num"]
         lines = [ln.strip() for ln in (pdata.get("text") or "").splitlines() if ln.strip()]
-        for ln in lines:
+        # Detect if this page (especially page 2+) has a repeated table header near the top
+        header_line_idx = -1
+        for i_ln, cand_ln in enumerate(lines[:12]):
+            if _TABLE_COL_HEADER_RE.search(cand_ln):
+                header_line_idx = i_ln
+                break
+
+        for i_ln, ln in enumerate(lines):
             if re.search(r"end\s+of\s+statement", ln, re.IGNORECASE):
                 break
-            # Check opening balance line inside ledger
+            # Check opening balance / brought-forward / carried-forward lines inside ledger
             if re.search(r"\b(opening\s+balance|balance\s+brought\s+forward|brought\s+forward)\b", ln, re.IGNORECASE):
                 amts = list(_AMOUNT_TOKEN_RE.finditer(ln))
                 if amts and prev_bal is None:
@@ -1165,27 +1231,31 @@ def _extract_bank_account_from_text(
                     if b_val is not None:
                         prev_bal = -b_val if b_hint == "neg" else b_val
                 continue
-            if _ACCT_SKIP_LINE_RE.search(ln):
+            if re.search(r"\b(balance\s+carried\s+forward|carried\s+forward|c/f\s+balance|balance\s+c/f)\b", ln, re.IGNORECASE):
+                continue
+            if _is_non_continuation_chrome(ln, repeated_chrome):
                 continue
 
             dm = _LEADING_DATE_RE.match(ln)
             if not dm:
-                # Continuation line for previous transaction description (multi-line wrapped merchant/narrative)
+                # Never append page-top banner lines (above repeated column header on page 2+) to the previous page's transaction!
+                if p_idx > 0 and header_line_idx >= 0 and i_ln < header_line_idx:
+                    continue
+                # Continuation line for previous transaction description (multi-line wrapped merchant/narrative, incl. genuine cross-page continuation)
                 if txs and not _AMOUNT_TOKEN_RE.search(ln) and len(ln) >= 2:
-                    if not re.match(r"^(?:page\s+\d+|continued|subtotal|\*+)$", ln, re.IGNORECASE):
-                        txs[-1].original_description = clean_description(f"{txs[-1].original_description} {ln}")
-                        txs[-1].clean_merchant = normalize_display_merchant(txs[-1].original_description)
-                        if not txs[-1].reference_number:
-                            rm = _REF_TOKEN_RE.search(ln)
-                            if rm:
-                                txs[-1].reference_number = rm.group(1)
-                        # Re-evaluate suggested category with full wrapped description
-                        txs[-1].suggested_category = categorize_guest_transaction(
-                            txs[-1].original_description,
-                            txs[-1].direction,
-                            "bank_account",
-                            include_categories=include_categories,
-                        )
+                    txs[-1].original_description = clean_description(f"{txs[-1].original_description} {ln}")
+                    txs[-1].clean_merchant = normalize_display_merchant(txs[-1].original_description)
+                    if not txs[-1].reference_number:
+                        rm = _REF_TOKEN_RE.search(ln)
+                        if rm:
+                            txs[-1].reference_number = rm.group(1)
+                    # Re-evaluate suggested category with full wrapped description
+                    txs[-1].suggested_category = categorize_guest_transaction(
+                        txs[-1].original_description,
+                        txs[-1].direction,
+                        "bank_account",
+                        include_categories=include_categories,
+                    )
                 continue
 
             tx_date = _resolve_yearless_date(dm.group(1), start_date, end_date, issue_date)
@@ -1204,6 +1274,15 @@ def _extract_bank_account_from_text(
 
             amt_matches = list(_AMOUNT_TOKEN_RE.finditer(rest))
             if not amt_matches:
+                # Guard: dated line with non-empty text but no parseable amount — flag if looks like broken transaction
+                if len(rest) >= 8 and re.search(r"\d", rest) and not _is_non_continuation_chrome(rest, repeated_chrome):
+                    review_items.append({
+                        "source_page": page_num,
+                        "transaction_date": tx_date.isoformat(),
+                        "description": rest[:120],
+                        "reason": "Dated line could not be parsed cleanly because no standard decimal amount was detected.",
+                        "suggested_action": "Check the original PDF page to confirm whether a transaction amount was split or omitted.",
+                    })
                 continue
 
             # Isolate trailing numeric columns from the description
@@ -1886,7 +1965,11 @@ def convert_pdf_statement(
     if not converted_txs:
         raise ConverterError(
             "unsupported_pdf",
-            "We couldn't recognise this statement format. Try selecting your bank or upload the original PDF from your bank.",
+            (
+                "We couldn't extract transactions from this PDF layout. Please upload the original "
+                "text-based PDF downloaded from your bank (not a screenshot or scanned copy), or "
+                "export a CSV/Excel file from your online banking and upload it to our Free Statement Analyser."
+            ),
             422,
         )
 

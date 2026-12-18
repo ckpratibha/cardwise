@@ -21,7 +21,7 @@ import BankStatementConverter from './pages/BankStatementConverter';
 import BankStatementAnalyser from './pages/BankStatementAnalyser';
 import UaeSalarySavingsCalculator from './pages/UaeSalarySavingsCalculator';
 import FreeToolsHub from './pages/FreeToolsHub';
-import { CONVERTER_SEO, ANALYSER_SEO, SALARY_CALC_SEO, FREE_TOOLS_HUB_SEO } from './data/freeTools';
+import { CONVERTER_SEO, ANALYSER_SEO, SALARY_CALC_SEO, FREE_TOOLS_HUB_SEO, buildCanonicalUrl } from './data/freeTools';
 import Dashboard from './pages/Dashboard';
 import { trackConversionEvent } from './utils/analytics';
 import Cards from './pages/Cards';
@@ -80,6 +80,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [cards, setCards] = useState([]);
+  const [cardsLoaded, setCardsLoaded] = useState(false);
   const [categories, setCategories] = useState([]);
   const [pendingCount, setPendingCount] = useState(0);
   const [selectedCardId, setSelectedCardId] = useState(null);
@@ -98,6 +99,7 @@ export default function App() {
   const resetUserState = useCallback(() => {
     setUser(null);
     setCards([]);
+    setCardsLoaded(false);
     setCategories([]);
     setPendingCount(0);
     setSelectedCardId(null);
@@ -221,6 +223,7 @@ export default function App() {
       setCards(cardsData);
       setCategories(categoriesData);
       setPendingCount(Array.isArray(pendingData) ? pendingData.length : 0);
+      setCardsLoaded(true);
     } catch (err) {
       console.error('Failed to load initial data:', err);
     }
@@ -377,7 +380,7 @@ export default function App() {
         'content',
         'Upload your UAE credit card statements from 11 supported banks and discover where you spend, what your bank charges you in interest and fees, active EMIs, and upcoming payment dates in AED.'
       );
-      setMeta('link[rel="canonical"]', 'href', 'https://cardwise-production-b72411c3.up.railway.app/');
+      setMeta('link[rel="canonical"]', 'href', buildCanonicalUrl(unauthView === 'demo' ? '/demo' : '/'));
     }
   }, [user, unauthView, publicToolRoute]);
 
@@ -465,6 +468,7 @@ export default function App() {
           onBackToHome={() => navigateUnauthView('landing')}
           onStartFree={() => navigateUnauthView('register')}
           onSignIn={() => navigateUnauthView('login')}
+          onOpenFreeTool={(path) => openPublicTool(path)}
         />
       );
     }
@@ -527,6 +531,7 @@ export default function App() {
         {/* Top Navbar */}
         <Navbar
           cards={cards}
+          cardsLoaded={cardsLoaded}
           selectedCardId={selectedCardId}
           setSelectedCardId={setSelectedCardId}
           onOpenImport={() => setActiveTab('import')}

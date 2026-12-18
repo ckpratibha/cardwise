@@ -174,6 +174,19 @@ export default function AllPaymentsModal({
             </div>
           )}
 
+          {obligations.some(
+            (o) =>
+              (o.status === 'minimum_paid' || o.status === 'partially_paid') &&
+              Number(o.remaining_statement_due_aed || 0) > 0.01
+          ) && (
+            <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-100 text-[13px] flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                Paying only the minimum covers the minimum obligation but leaves a remaining statement balance, which may result in additional financing charges.
+              </span>
+            </div>
+          )}
+
           {obligations.length === 0 ? (
             <div className="py-10 text-center text-[15px] text-slate-400">
               No active cards found.

@@ -413,7 +413,24 @@ export default function FinanceCharges({
       {/* ===================================================================== */}
       {subTab === 'balances' && (
         <div className="space-y-6">
-          {/* 3 Main Summary Cards */}
+          {/* 3 Main Summary Cards (Skeleton while loading initial data — never flash AED 0.00) */}
+          {isLoading && !data ? (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4" aria-busy="true" aria-label="Loading balances">
+              {[0, 1, 2].map((idx) => (
+                <div
+                  key={idx}
+                  className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-3 animate-pulse"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="h-4 w-36 rounded bg-slate-800" />
+                    <div className="h-8 w-8 rounded-xl bg-slate-800" />
+                  </div>
+                  <div className="h-8 w-44 rounded bg-slate-800" />
+                  <div className="h-3.5 w-48 rounded bg-slate-800/80" />
+                </div>
+              ))}
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-2">
               <div className="flex items-center justify-between">
@@ -468,6 +485,7 @@ export default function FinanceCharges({
               </p>
             </div>
           </div>
+          )}
 
           {/* Separate Credit Utilisation Progress Bar + Expandable Explanation */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
@@ -547,9 +565,33 @@ export default function FinanceCharges({
               </div>
             </div>
 
+            {/* Financing charge notice whenever any card has minimum covered or partial payment */}
+            {sortedActiveCards.some(
+              (c) =>
+                (c.payment_status === 'minimum_paid' || c.payment_status === 'partially_paid') &&
+                Number(c.remaining_statement_due_aed || 0) > 0.01
+            ) && (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 flex items-start gap-2.5 text-[13px] text-amber-100">
+                <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  One or more cards have only the minimum or a partial payment covered while carrying a remaining statement balance. Paying only the minimum may result in additional financing charges.
+                </span>
+              </div>
+            )}
+
             {/* Compact Expandable Card List (Mobile-friendly, zero wide table) */}
-            {isLoading ? (
-              <div className="py-10 text-center text-[15px] text-slate-400">Loading card balances...</div>
+            {isLoading && !data ? (
+              <div className="space-y-3" aria-busy="true" aria-label="Loading card payment statuses">
+                {[0, 1, 2].map((idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl bg-slate-950/60 border border-slate-800 p-4 animate-pulse space-y-2.5"
+                  >
+                    <div className="h-5 w-64 rounded bg-slate-800" />
+                    <div className="h-3.5 w-44 rounded bg-slate-800/80" />
+                  </div>
+                ))}
+              </div>
             ) : sortedActiveCards.length === 0 ? (
               <div className="py-10 text-center text-[15px] text-slate-400">
                 No cards currently carry an active balance or payment due.

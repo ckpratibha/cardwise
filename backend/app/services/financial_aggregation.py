@@ -1714,14 +1714,14 @@ class FinancialAggregationService:
             "no_balance_due": 8,
         }
         status_labels = {
-            "confirmed_overdue": "Confirmed overdue",
-            "past_due_unconfirmed": "Past due, payment unconfirmed",
+            "confirmed_overdue": "Confirmed overdue payment",
+            "past_due_unconfirmed": "Unconfirmed payment status (past due)",
             "due_today": "Due today",
-            "due_within_7_days": "Due within 7 days",
-            "partially_paid": "Partially paid",
-            "minimum_paid": "Minimum paid",
-            "upcoming": "Upcoming",
-            "fully_paid": "Fully paid",
+            "due_within_7_days": "Upcoming obligation (due within 7 days)",
+            "partially_paid": "Partially paid — remaining balance",
+            "minimum_paid": "Minimum payment covered — remaining balance",
+            "upcoming": "Upcoming obligation",
+            "fully_paid": "Full statement balance paid",
             "no_balance_due": "No balance due",
         }
 

@@ -53,6 +53,7 @@ from ..services.pdf_report_exporter import generate_spending_report_pdf
 from ..services.sample_statements_builder import build_text_pdf, get_sample_pdf_bytes
 from ..services.statement_analyser import (
     ANALYSER_SPENDING_CATEGORIES,
+    ConverterColumnMappingRequired,
     build_analysis_report,
     ingest_any_statement,
 )
@@ -89,9 +90,22 @@ class _PendingAnalyserUnlock:
     attempts: int = 0
 
 
+@dataclass
+class _PendingColumnMapping:
+    mapping_id: str
+    owner_hash: str
+    created_at: float
+    expires_at: float
+    raw_file_bytes: bytes
+    filename: str
+    bank_override: Optional[str] = None
+    statement_type_override: Optional[str] = None
+
+
 _lock = threading.Lock()
 _analyser_sessions: Dict[str, _AnalyserSession] = {}
 _analyser_unlocks: Dict[str, _PendingAnalyserUnlock] = {}
+_analyser_mappings: Dict[str, _PendingColumnMapping] = {}
 _rate_buckets: Dict[str, Deque[float]] = defaultdict(deque)
 _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cw_analyser")
 
@@ -99,10 +113,11 @@ _MAX_PASSWORD_ATTEMPTS = 5
 
 
 def reset_analyser_state() -> None:
-    """Test helper to clear all in-memory analyser sessions, unlock slots, and rate limits."""
+    """Test helper to clear all in-memory analyser sessions, unlock slots, mappings, and rate limits."""
     with _lock:
         _analyser_sessions.clear()
         _analyser_unlocks.clear()
+        _analyser_mappings.clear()
         _rate_buckets.clear()
 
 
@@ -117,11 +132,43 @@ def _sweep_locked(now: float) -> None:
         u = _analyser_unlocks.pop(k, None)
         if u:
             u.encrypted_pdf_bytes = b""
+    for k in [k for k, v in _analyser_mappings.items() if v.expires_at <= now]:
+        m = _analyser_mappings.pop(k, None)
+        if m:
+            m.raw_file_bytes = b""
 
 
 def _sweep() -> None:
     with _lock:
         _sweep_locked(time.time())
+
+
+_analyser_sweeper_started = False
+
+
+def _start_analyser_sweeper() -> None:
+    """
+    Daemon sweeper that actively purges expired guest analysis sessions, unlock slots,
+    and pending column-mapping buffers every 30 seconds even when the server is idle.
+    """
+    global _analyser_sweeper_started
+    if _analyser_sweeper_started:
+        return
+    _analyser_sweeper_started = True
+
+    def _loop() -> None:
+        while True:
+            time.sleep(30.0)
+            try:
+                _sweep()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_loop, name="cw_analyser_ttl_sweeper", daemon=True)
+    t.start()
+
+
+_start_analyser_sweeper()
 
 
 def _apply_private_headers(response: Response) -> None:
@@ -282,7 +329,13 @@ async def analyze_statement_endpoint(
     owner_secret = _ensure_owner_cookie(request, response)
     owner_hash = _hash_owner(owner_secret)
 
-    raw_bytes = await file.read(CONVERTER_MAX_FILE_BYTES + 1)
+    try:
+        raw_bytes = await file.read(CONVERTER_MAX_FILE_BYTES + 1)
+    finally:
+        try:
+            await file.close()
+        except Exception:
+            pass
     if len(raw_bytes) > CONVERTER_MAX_FILE_BYTES:
         mb = CONVERTER_MAX_FILE_BYTES // (1024 * 1024)
         record_conversion_event(db, "analyser_failed", source="analyser_tool", commit=True)
@@ -334,6 +387,45 @@ async def analyze_statement_endpoint(
                 path="/api/tools",
             )
         return resp
+    except ConverterColumnMappingRequired as map_exc:
+        mapping_id = secrets.token_urlsafe(24)
+        now = time.time()
+        with _lock:
+            _analyser_mappings[mapping_id] = _PendingColumnMapping(
+                mapping_id=mapping_id,
+                owner_hash=owner_hash,
+                created_at=now,
+                expires_at=now + CONVERTER_UNLOCK_TTL_SECONDS,
+                raw_file_bytes=raw_bytes,
+                filename=filename,
+                bank_override=bank_override or None,
+                statement_type_override=statement_type_override or None,
+            )
+        resp = JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={
+                "status": "needs_column_mapping",
+                "mapping_id": mapping_id,
+                "message": map_exc.user_message,
+                "sheet_names": map_exc.sheet_names,
+                "selected_sheet": map_exc.selected_sheet,
+                "headers": map_exc.headers,
+                "sample_rows": map_exc.sample_rows,
+                "suggested_mapping": map_exc.suggested_mapping,
+            },
+        )
+        _apply_private_headers(resp)
+        if not request.cookies.get(CONVERTER_COOKIE_NAME):
+            resp.set_cookie(
+                key=CONVERTER_COOKIE_NAME,
+                value=owner_secret,
+                max_age=max(CONVERTER_SESSION_TTL_SECONDS, CONVERTER_UNLOCK_TTL_SECONDS) + 60,
+                httponly=True,
+                secure=COOKIE_SECURE,
+                samesite="strict",
+                path="/api/tools",
+            )
+        return resp
     except (ConverterInvalidPassword, ConverterScannedPDFError, ConverterError) as exc:
         record_conversion_event(db, "analyser_failed", source="analyser_tool", commit=True)
         raise HTTPException(status_code=exc.status_code, detail=exc.user_message)
@@ -343,6 +435,97 @@ async def analyze_statement_endpoint(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="We couldn't recognise this statement format. Please upload a PDF, Excel (.xlsx), or CSV statement.",
         )
+
+    session_id = secrets.token_urlsafe(24)
+    now = time.time()
+    sess = _AnalyserSession(
+        session_id=session_id,
+        owner_hash=owner_hash,
+        created_at=now,
+        expires_at=now + CONVERTER_SESSION_TTL_SECONDS,
+        conversion=conv,
+    )
+    with _lock:
+        _analyser_sessions[session_id] = sess
+
+    record_conversion_event(db, "analyser_succeeded", source="analyser_tool", commit=True)
+    return _serialize_session(sess)
+
+
+class AnalyserColumnMappingRequest(BaseModel):
+    mapping_id: str = Field(..., min_length=12, max_length=64)
+    sheet_name: Optional[str] = Field(default=None, max_length=120)
+    date_col: int = Field(..., ge=0, le=50)
+    description_col: int = Field(..., ge=0, le=50)
+    debit_col: Optional[int] = Field(default=None, ge=0, le=50)
+    credit_col: Optional[int] = Field(default=None, ge=0, le=50)
+    amount_col: Optional[int] = Field(default=None, ge=0, le=50)
+    balance_col: Optional[int] = Field(default=None, ge=0, le=50)
+    statement_type_override: Optional[str] = Field(default=None, pattern=r"^(bank_account|credit_card)$")
+
+
+@router.post("/map-columns")
+def apply_analyser_column_mapping(
+    body: AnalyserColumnMappingRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Apply customer-selected column mapping for a CSV/Excel upload and wipe raw bytes immediately."""
+    _apply_private_headers(response)
+    _sweep()
+    owner_cookie = (request.cookies.get(CONVERTER_COOKIE_NAME) or "").strip()
+    if not owner_cookie:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your upload session expired. Please select your statement again.",
+        )
+    owner_hash = _hash_owner(owner_cookie)
+
+    with _lock:
+        slot = _analyser_mappings.get(body.mapping_id)
+        if not slot or not secrets.compare_digest(slot.owner_hash, owner_hash):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Your temporary column-mapping session expired. Please upload your file again.",
+            )
+        raw_bytes = slot.raw_file_bytes
+        fname = slot.filename
+        bank_ov = slot.bank_override
+        type_ov = body.statement_type_override or slot.statement_type_override
+
+    if body.debit_col is None and body.credit_col is None and body.amount_col is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please choose either an Amount column or Debit and Credit columns.",
+        )
+
+    col_overrides: Dict[str, Optional[int]] = {
+        "date": body.date_col,
+        "description": body.description_col,
+        "debit": body.debit_col,
+        "credit": body.credit_col,
+        "amount": body.amount_col,
+        "balance": body.balance_col,
+    }
+
+    try:
+        conv = _run_ingest_with_timeout(
+            file_bytes=raw_bytes,
+            filename=fname,
+            bank_override=bank_ov,
+            statement_type_override=type_ov,
+            sheet_name=body.sheet_name,
+            column_overrides=col_overrides,
+            allow_manual_mapping=False,
+        )
+    except ConverterError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.user_message)
+
+    with _lock:
+        slot = _analyser_mappings.pop(body.mapping_id, None)
+        if slot:
+            slot.raw_file_bytes = b""
 
     session_id = secrets.token_urlsafe(24)
     now = time.time()
@@ -420,6 +603,97 @@ def unlock_analyser_statement(
         slot = _analyser_unlocks.pop(body.unlock_id, None)
         if slot:
             slot.encrypted_pdf_bytes = b""
+
+    session_id = secrets.token_urlsafe(24)
+    now = time.time()
+    sess = _AnalyserSession(
+        session_id=session_id,
+        owner_hash=owner_hash,
+        created_at=now,
+        expires_at=now + CONVERTER_SESSION_TTL_SECONDS,
+        conversion=conv,
+    )
+    with _lock:
+        _analyser_sessions[session_id] = sess
+
+    record_conversion_event(db, "analyser_succeeded", source="analyser_tool", commit=True)
+    return _serialize_session(sess)
+
+
+class AnalyserColumnMappingRequest(BaseModel):
+    mapping_id: str = Field(..., min_length=12, max_length=64)
+    sheet_name: Optional[str] = Field(default=None, max_length=120)
+    date_col: int = Field(..., ge=0, le=50)
+    description_col: int = Field(..., ge=0, le=50)
+    debit_col: Optional[int] = Field(default=None, ge=0, le=50)
+    credit_col: Optional[int] = Field(default=None, ge=0, le=50)
+    amount_col: Optional[int] = Field(default=None, ge=0, le=50)
+    balance_col: Optional[int] = Field(default=None, ge=0, le=50)
+    statement_type_override: Optional[str] = Field(default=None, pattern=r"^(bank_account|credit_card)$")
+
+
+@router.post("/map-columns")
+def apply_analyser_column_mapping(
+    body: AnalyserColumnMappingRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Apply customer-selected column mapping for a CSV/Excel upload and wipe raw bytes immediately."""
+    _apply_private_headers(response)
+    _sweep()
+    owner_cookie = (request.cookies.get(CONVERTER_COOKIE_NAME) or "").strip()
+    if not owner_cookie:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your upload session expired. Please select your statement again.",
+        )
+    owner_hash = _hash_owner(owner_cookie)
+
+    with _lock:
+        slot = _analyser_mappings.get(body.mapping_id)
+        if not slot or not secrets.compare_digest(slot.owner_hash, owner_hash):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Your temporary column-mapping session expired. Please upload your file again.",
+            )
+        raw_bytes = slot.raw_file_bytes
+        fname = slot.filename
+        bank_ov = slot.bank_override
+        type_ov = body.statement_type_override or slot.statement_type_override
+
+    if body.debit_col is None and body.credit_col is None and body.amount_col is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please choose either an Amount column or Debit and Credit columns.",
+        )
+
+    col_overrides: Dict[str, Optional[int]] = {
+        "date": body.date_col,
+        "description": body.description_col,
+        "debit": body.debit_col,
+        "credit": body.credit_col,
+        "amount": body.amount_col,
+        "balance": body.balance_col,
+    }
+
+    try:
+        conv = _run_ingest_with_timeout(
+            file_bytes=raw_bytes,
+            filename=fname,
+            bank_override=bank_ov,
+            statement_type_override=type_ov,
+            sheet_name=body.sheet_name,
+            column_overrides=col_overrides,
+            allow_manual_mapping=False,
+        )
+    except ConverterError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.user_message)
+
+    with _lock:
+        slot = _analyser_mappings.pop(body.mapping_id, None)
+        if slot:
+            slot.raw_file_bytes = b""
 
     session_id = secrets.token_urlsafe(24)
     now = time.time()
@@ -631,6 +905,7 @@ def clear_analyser_session(
 
     cleared = False
     with _lock:
+        _sweep_locked(time.time())
         sess = _analyser_sessions.get(session_id)
         if sess and owner_hash and secrets.compare_digest(sess.owner_hash, owner_hash):
             _analyser_sessions.pop(session_id, None)
@@ -640,6 +915,22 @@ def clear_analyser_session(
             slot.encrypted_pdf_bytes = b""
             _analyser_unlocks.pop(session_id, None)
             cleared = True
+        mslot = _analyser_mappings.get(session_id)
+        if mslot and owner_hash and secrets.compare_digest(mslot.owner_hash, owner_hash):
+            mslot.raw_file_bytes = b""
+            _analyser_mappings.pop(session_id, None)
+            cleared = True
+        if owner_hash:
+            for uk in [k for k, v in _analyser_unlocks.items() if secrets.compare_digest(v.owner_hash, owner_hash)]:
+                u = _analyser_unlocks.pop(uk, None)
+                if u:
+                    u.encrypted_pdf_bytes = b""
+                    cleared = True
+            for mk in [k for k, v in _analyser_mappings.items() if secrets.compare_digest(v.owner_hash, owner_hash)]:
+                m = _analyser_mappings.pop(mk, None)
+                if m:
+                    m.raw_file_bytes = b""
+                    cleared = True
 
     return {"status": "cleared", "cleared": cleared}
 

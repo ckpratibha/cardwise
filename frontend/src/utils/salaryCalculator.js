@@ -340,6 +340,24 @@ export function calculateBudgetSummary(budget) {
   const savingsRatePct = pctOfIncome(monthlySurplus);
   const annualSavings = round2(monthlySurplus * 12);
   const fiveYearSavings = round2(monthlySurplus * 60);
+  const shortfallAmount = isShortfall ? round2(Math.abs(monthlySurplus)) : 0;
+  const projectedAnnualShortfall = isShortfall ? round2(shortfallAmount * 12) : 0;
+  const projectedFiveYearShortfall = isShortfall ? round2(shortfallAmount * 60) : 0;
+  const expenseExcessPct =
+    isShortfall && totalMonthlyIncome > 0
+      ? round2(((totalMonthlyExpenses - totalMonthlyIncome) / totalMonthlyIncome) * 100)
+      : null;
+  const formattedExcessPct =
+    expenseExcessPct !== null
+      ? Number.isInteger(expenseExcessPct)
+        ? String(expenseExcessPct)
+        : expenseExcessPct.toFixed(1).replace(/\.0$/, '')
+      : null;
+  const shortfallExplanation = isShortfall
+    ? totalMonthlyIncome > 0
+      ? `Expenses exceed income by ${formattedExcessPct}% (${formatAed(shortfallAmount)}/month).`
+      : `No monthly income entered; recorded monthly expenses total ${formatAed(totalMonthlyExpenses)}.`
+    : '';
 
   const housingTotal = fromFils(groupFils.housing);
   const housingPct = pctOfIncome(housingTotal);
@@ -429,7 +447,11 @@ export function calculateBudgetSummary(budget) {
     totalMonthlyExpenses,
     monthlySurplus,
     isShortfall,
-    shortfallAmount: isShortfall ? round2(Math.abs(monthlySurplus)) : 0,
+    shortfallAmount,
+    projectedAnnualShortfall,
+    projectedFiveYearShortfall,
+    expenseExcessPct,
+    shortfallExplanation,
     savingsRatePct,
     annualSavings,
     fiveYearSavings,
@@ -730,10 +752,14 @@ export function generateSmartInsights(budget, summary, emergencyFund = null) {
 
   // 1. Shortfall OR Annual savings projection
   if (summary.isShortfall) {
+    const excessPart =
+      summary.expenseExcessPct !== null
+        ? `by ${Number.isInteger(summary.expenseExcessPct) ? summary.expenseExcessPct : summary.expenseExcessPct.toFixed(1)}% (${formatAed(summary.shortfallAmount)}/month)`
+        : `by ${formatAed(summary.shortfallAmount)}/month`;
     out.push({
       id: 'shortfall',
       tone: 'red',
-      text: `Your monthly expenses exceed your income by ${formatAed(summary.shortfallAmount)}.`,
+      text: `Your expenses exceed income ${excessPart}, resulting in a projected annual shortfall of ${formatAed(summary.projectedAnnualShortfall)}.`,
       actionLabel: 'Adjust Expenses',
       actionTarget: 'expenses',
     });

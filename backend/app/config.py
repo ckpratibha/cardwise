@@ -95,6 +95,15 @@ MAX_INBOUND_ATTACHMENT_BYTES = int(os.environ.get("MAX_INBOUND_ATTACHMENT_BYTES"
 
 # Phase 4 — SaaS Billing & Plan Enforcement (Stripe-ready)
 APP_BASE_URL = os.environ.get("APP_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+_DEFAULT_PUBLIC_SITE = "https://cardwise-production-b72411c3.up.railway.app"
+PUBLIC_SITE_URL = (
+    os.environ.get("PUBLIC_SITE_URL", "").strip().rstrip("/")
+    or (
+        APP_BASE_URL
+        if (APP_BASE_URL.startswith("https://") and "localhost" not in APP_BASE_URL and "127.0.0.1" not in APP_BASE_URL)
+        else _DEFAULT_PUBLIC_SITE
+    )
+)
 BILLING_ENFORCE_LIMITS = (
     os.environ.get("BILLING_ENFORCE_LIMITS", "true" if IS_PRODUCTION else "false").strip().lower() == "true"
 )

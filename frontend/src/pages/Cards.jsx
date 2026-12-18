@@ -200,17 +200,27 @@ export default function Cards({
     setDetailsModal({ open: true, cardId, tab });
   };
 
+  const isInitialLoading = isLoading && !portfolio;
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Header with card count (No duplicate Add Card button — Navbar holds '+ Add Card') */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-[26px] sm:text-[28px] font-bold text-white tracking-tight">
-            My Cards ({summary.active_cards_count ?? rawCardsProp.length})
+            {isInitialLoading
+              ? 'My Cards'
+              : `My Cards (${summary.active_cards_count ?? rawCardsProp.length})`}
           </h1>
           <p className="text-[14px] text-slate-400 mt-0.5">
-            {summary.balance_source_note || 'Based on last imported statements (not a live bank balance)'}
-            {summary.balance_as_of_date ? ` · As of ${formatReadableDate(summary.balance_as_of_date)}` : ''}.
+            {isInitialLoading ? (
+              <span className="inline-block h-4 w-64 rounded bg-slate-800 animate-pulse align-middle" />
+            ) : (
+              <>
+                {summary.balance_source_note || 'Based on last imported statements (not a live bank balance)'}
+                {summary.balance_as_of_date ? ` · As of ${formatReadableDate(summary.balance_as_of_date)}` : ''}.
+              </>
+            )}
           </p>
         </div>
 
@@ -246,6 +256,23 @@ export default function Cards({
       )}
 
       {/* Portfolio Summary (4 Clean KPIs + Utilisation Progress Bar) */}
+      {isInitialLoading ? (
+        <section
+          className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4 animate-pulse"
+          aria-busy="true"
+          aria-label="Loading card portfolio"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="space-y-2">
+                <div className="h-3.5 w-32 rounded bg-slate-800" />
+                <div className="h-7 w-40 rounded bg-slate-800" />
+              </div>
+            ))}
+          </div>
+          <div className="h-2.5 w-full rounded-full bg-slate-800" />
+        </section>
+      ) : (
       <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
@@ -307,6 +334,7 @@ export default function Cards({
           </div>
         )}
       </section>
+      )}
 
       {/* Search, Sort & Filter Toolbar */}
       <section className="space-y-3">
@@ -341,13 +369,13 @@ export default function Cards({
         {/* Filter Pills */}
         <div className="flex flex-wrap items-center gap-2">
           {[
-            { id: 'active', label: `All Active (${summary.active_cards_count ?? 0})` },
+            { id: 'active', label: isInitialLoading ? 'All Active' : `All Active (${summary.active_cards_count ?? 0})` },
             { id: 'attention', label: 'Payments Requiring Attention' },
             { id: 'upcoming', label: 'Upcoming Payments' },
             { id: 'missing', label: 'Missing Statements' },
             { id: 'high_util', label: 'High Utilisation' },
             { id: 'zero', label: 'Zero Confirmed Balance' },
-            { id: 'archived', label: `Archived / Closed (${summary.archived_cards_count ?? 0})` },
+            { id: 'archived', label: isInitialLoading ? 'Archived / Closed' : `Archived / Closed (${summary.archived_cards_count ?? 0})` },
           ].map((f) => (
             <button
               key={f.id}
@@ -367,7 +395,21 @@ export default function Cards({
 
       {/* CARD VIEW OR LIST VIEW */}
       {isLoading ? (
-        <div className="py-12 text-center text-[15px] text-slate-400">Loading your cards...</div>
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5" aria-busy="true" aria-label="Loading cards">
+          {[0, 1, 2].map((idx) => (
+            <div
+              key={idx}
+              className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-4 animate-pulse"
+            >
+              <div className="h-36 w-full rounded-xl bg-slate-800/80" />
+              <div className="grid grid-cols-2 gap-3">
+                <div className="h-10 rounded-lg bg-slate-800/70" />
+                <div className="h-10 rounded-lg bg-slate-800/70" />
+              </div>
+              <div className="h-2.5 w-full rounded-full bg-slate-800" />
+            </div>
+          ))}
+        </div>
       ) : sortedCards.length === 0 ? (
         <div className="py-12 text-center bg-slate-900 border border-slate-800 rounded-2xl text-[15px] text-slate-400">
           No cards match this filter.

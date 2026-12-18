@@ -117,7 +117,7 @@ const SALARY_FAQS = [
   },
   {
     q: 'Is my salary or expense information stored anywhere?',
-    a: 'No. Every calculation runs locally inside your browser. Your salary, expenses, and remittance amounts are never sent to analytics, URLs, or third-party servers. If you download a PDF or Excel report, it is generated transiently in memory and never saved.',
+    a: 'No. Every calculation runs locally inside your browser and nothing is saved unless you click "Save Locally" (which stores data strictly in your own browser storage until you click Clear My Data) or explicitly save budgets into a signed-in CardWise account. Your salary, expenses, and remittance amounts are never sent to analytics, URLs, or third-party servers. If you download a PDF or Excel report, it is generated transiently in server memory over HTTPS (Cache-Control: no-store) and never saved.',
   },
 ];
 
@@ -637,6 +637,12 @@ export default function UaeSalarySavingsCalculator({
     total_monthly_income: summary.totalMonthlyIncome,
     total_monthly_expenses: summary.totalMonthlyExpenses,
     monthly_surplus: summary.monthlySurplus,
+    is_shortfall: summary.isShortfall,
+    shortfall_amount: summary.shortfallAmount,
+    projected_annual_shortfall: summary.projectedAnnualShortfall,
+    projected_five_year_shortfall: summary.projectedFiveYearShortfall,
+    expense_excess_pct: summary.expenseExcessPct,
+    shortfall_explanation: summary.shortfallExplanation,
     savings_rate_pct: summary.savingsRatePct,
     annual_savings: summary.annualSavings,
     five_year_savings: summary.fiveYearSavings,
@@ -1901,7 +1907,11 @@ export default function UaeSalarySavingsCalculator({
                           : 'bg-teal-500/20 text-teal-200'
                       }`}
                     >
-                      {summary.savingsRatePct.toFixed(2)}%
+                      {summary.isShortfall
+                        ? summary.expenseExcessPct !== null
+                          ? `+${Number.isInteger(summary.expenseExcessPct) ? summary.expenseExcessPct : summary.expenseExcessPct.toFixed(1)}% over income`
+                          : 'No income entered'
+                        : `${summary.savingsRatePct.toFixed(2)}%`}
                     </span>
                   </div>
 
@@ -1910,6 +1920,12 @@ export default function UaeSalarySavingsCalculator({
                       ? `Monthly shortfall: ${fmtDisplay(summary.shortfallAmount)}`
                       : fmtDisplay(summary.monthlySurplus)}
                   </p>
+
+                  {summary.isShortfall && summary.shortfallExplanation && (
+                    <p className="text-xs text-rose-200/95 mt-2 font-medium">
+                      {summary.shortfallExplanation}
+                    </p>
+                  )}
 
                   {summary.remittanceSavingsMonthly > 0 && (
                     <p className="text-[11px] text-teal-200/90 mt-2">
@@ -1960,16 +1976,48 @@ export default function UaeSalarySavingsCalculator({
                       {fmtDisplay(summary.totalMonthlyExpenses)}
                     </span>
                   </div>
-                  <div className="p-3.5 rounded-xl bg-slate-950/85 border border-teal-500/25">
-                    <span className="text-[11px] text-teal-300 block font-semibold">Estimated Annual Savings</span>
-                    <span className={`text-base font-mono font-extrabold mt-0.5 block tabular-nums ${summary.isShortfall ? 'text-rose-300' : 'text-teal-200'}`}>
-                      {fmtDisplay(summary.annualSavings)}
+                  <div
+                    className={`p-3.5 rounded-xl bg-slate-950/85 border ${
+                      summary.isShortfall ? 'border-rose-500/35' : 'border-teal-500/25'
+                    }`}
+                  >
+                    <span
+                      className={`text-[11px] block font-semibold ${
+                        summary.isShortfall ? 'text-rose-300' : 'text-teal-300'
+                      }`}
+                    >
+                      {summary.isShortfall ? 'Projected Annual Shortfall' : 'Estimated Annual Savings'}
+                    </span>
+                    <span
+                      className={`text-base font-mono font-extrabold mt-0.5 block tabular-nums ${
+                        summary.isShortfall ? 'text-rose-300' : 'text-teal-200'
+                      }`}
+                    >
+                      {summary.isShortfall
+                        ? fmtDisplay(summary.projectedAnnualShortfall)
+                        : fmtDisplay(summary.annualSavings)}
                     </span>
                   </div>
-                  <div className="p-3.5 rounded-xl bg-slate-950/85 border border-teal-500/25">
-                    <span className="text-[11px] text-teal-300 block font-semibold">5-Year Potential</span>
-                    <span className={`text-base font-mono font-extrabold mt-0.5 block tabular-nums ${summary.isShortfall ? 'text-rose-300' : 'text-teal-200'}`}>
-                      {fmtDisplay(summary.fiveYearSavings)}
+                  <div
+                    className={`p-3.5 rounded-xl bg-slate-950/85 border ${
+                      summary.isShortfall ? 'border-rose-500/35' : 'border-teal-500/25'
+                    }`}
+                  >
+                    <span
+                      className={`text-[11px] block font-semibold ${
+                        summary.isShortfall ? 'text-rose-300' : 'text-teal-300'
+                      }`}
+                    >
+                      {summary.isShortfall ? 'Projected Five-Year Shortfall' : '5-Year Potential'}
+                    </span>
+                    <span
+                      className={`text-base font-mono font-extrabold mt-0.5 block tabular-nums ${
+                        summary.isShortfall ? 'text-rose-300' : 'text-teal-200'
+                      }`}
+                    >
+                      {summary.isShortfall
+                        ? fmtDisplay(summary.projectedFiveYearShortfall)
+                        : fmtDisplay(summary.fiveYearSavings)}
                     </span>
                   </div>
                 </div>
@@ -2477,8 +2525,18 @@ export default function UaeSalarySavingsCalculator({
                   <span className="font-mono font-bold text-white">{fmtDisplay(summary.totalMonthlyExpenses)}</span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block">Annual</span>
-                  <span className="font-mono font-bold text-teal-300">{fmtDisplay(summary.annualSavings)}</span>
+                  <span className="text-slate-400 block">
+                    {summary.isShortfall ? 'Annual Shortfall' : 'Annual Savings'}
+                  </span>
+                  <span
+                    className={`font-mono font-bold ${
+                      summary.isShortfall ? 'text-rose-300' : 'text-teal-300'
+                    }`}
+                  >
+                    {summary.isShortfall
+                      ? fmtDisplay(summary.projectedAnnualShortfall)
+                      : fmtDisplay(summary.annualSavings)}
+                  </span>
                 </div>
               </div>
             )}

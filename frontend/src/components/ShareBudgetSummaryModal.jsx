@@ -84,13 +84,25 @@ export default function ShareBudgetSummaryModal({ isOpen, onClose, summary, goal
     if (showSavingsRate || (showGoalProgress && goalResult?.targetAmount > 0)) {
       const tiles = [];
       if (showSavingsRate) {
+        const excessLabel =
+          summary.expenseExcessPct !== null && summary.expenseExcessPct !== undefined
+            ? `Expenses exceed income by ${Number.isInteger(summary.expenseExcessPct) ? summary.expenseExcessPct : summary.expenseExcessPct.toFixed(1)}%`
+            : `Housing ratio: ${summary.housingPct.toFixed(1)}%`;
         tiles.push({
-          label: summary.isShortfall ? 'MONTHLY STATUS' : 'TARGET SAVINGS RATE',
-          value: summary.isShortfall ? 'Shortfall' : `${summary.savingsRatePct.toFixed(1)}%`,
+          label: summary.isShortfall ? 'MONTHLY SHORTFALL' : 'TARGET SAVINGS RATE',
+          value: summary.isShortfall
+            ? includeAmounts
+              ? `${formatAed(summary.shortfallAmount)}`
+              : summary.expenseExcessPct !== null && summary.expenseExcessPct !== undefined
+              ? `+${Number.isInteger(summary.expenseExcessPct) ? summary.expenseExcessPct : summary.expenseExcessPct.toFixed(1)}%`
+              : 'Shortfall'
+            : `${summary.savingsRatePct.toFixed(1)}%`,
           sub: includeAmounts
             ? summary.isShortfall
-              ? `Shortfall: ${formatAed(summary.shortfallAmount)}/mo`
+              ? `Annual shortfall: ${formatAed(summary.projectedAnnualShortfall)}`
               : `${formatAed(summary.monthlySurplus)}/mo potential`
+            : summary.isShortfall
+            ? excessLabel
             : `Housing ratio: ${summary.housingPct.toFixed(1)}%`,
           accent: summary.isShortfall ? '#f87171' : '#2dd4bf',
         });

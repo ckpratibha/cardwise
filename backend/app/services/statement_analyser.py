@@ -45,7 +45,7 @@ from ..categorization.engine import (
     normalize_display_merchant,
 )
 from ..parsers.csv_parser import CSVStatementParser
-from ..parsers.excel_parser import ExcelStatementParser
+from ..parsers.excel_parser import ExcelStatementParser, open_excel_workbook_safely
 from ..parsers.pdf_parser import detect_uae_bank
 from .charge_taxonomy import classify_charge_detail
 from .financial_aggregation import (
@@ -320,6 +320,37 @@ def categorize_analyser_spending(raw_desc: str) -> str:
     return "Uncategorised"
 
 
+class ConverterColumnMappingRequired(ConverterError):
+    """Raised when a CSV/Excel file is readable but automatic column mapping is uncertain."""
+
+    def __init__(
+        self,
+        headers: List[str],
+        sample_rows: List[List[str]],
+        suggested_mapping: Dict[str, Optional[int]],
+        sheet_names: Optional[List[str]] = None,
+        selected_sheet: Optional[str] = None,
+        reason: str = "Please confirm which columns contain your transaction date, description, and amounts.",
+    ):
+        super().__init__(code="column_mapping_required", user_message=reason, status_code=200)
+        self.headers = headers
+        self.sample_rows = sample_rows
+        self.suggested_mapping = suggested_mapping
+        self.sheet_names = sheet_names or []
+        self.selected_sheet = selected_sheet or ""
+
+
+def _stringify_preview_rows(rows: List[Any], max_rows: int = 5, max_cols: int = 20) -> List[List[str]]:
+    out: List[List[str]] = []
+    for r in rows:
+        if not r or all(c is None or str(c).strip() == "" for c in r):
+            continue
+        out.append([str(c if c is not None else "")[:80] for c in list(r)[:max_cols]])
+        if len(out) >= max_rows:
+            break
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Multi-Format Ingestion (PDF, CSV, Excel) -> Unified ConversionResult
 # ---------------------------------------------------------------------------
@@ -329,10 +360,17 @@ def convert_tabular_statement(
     filename: str,
     bank_override: Optional[str] = None,
     statement_type_override: Optional[str] = None,
+    sheet_name: Optional[str] = None,
+    column_overrides: Optional[Dict[str, Optional[int]]] = None,
+    allow_manual_mapping: bool = True,
 ) -> ConversionResult:
     """
     Parse an uploaded CSV or Excel (.xlsx) bank/credit-card statement into a unified
     `ConversionResult` reusing `CSVStatementParser` and `ExcelStatementParser`.
+
+    Preserves CardWise's own Excel & CSV exports cleanly (Transactions worksheet selection,
+    Statement Summary metadata, UTF-8 BOM, Arabic & English descriptions, Running Balance,
+    parenthesised negatives, and financial transaction classifications).
     """
     ext = (filename or "").rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
     if ext not in ("csv", "xlsx", "xls"):
@@ -343,12 +381,24 @@ def convert_tabular_statement(
         )
 
     raw_text_for_detection = ""
+    summary_sheet_meta: Dict[str, Any] = {}
+    inspected_headers: List[str] = []
+    inspected_rows: List[Any] = []
+    inspected_mapping: Dict[str, Optional[int]] = {}
+    sheet_names: List[str] = []
+    selected_sheet = ""
+
     if ext == "csv":
+        csv_parser = CSVStatementParser(card_id=0)
         try:
-            raw_text_for_detection = file_bytes[:8192].decode("utf-8-sig", errors="ignore")
+            raw_text_for_detection = csv_parser.decode_csv_bytes(file_bytes[:16384])
         except Exception:
             raw_text_for_detection = ""
-        parsed_txs, meta = CSVStatementParser(card_id=0).parse(file_bytes)
+        inspected = csv_parser.inspect_raw_table(file_bytes)
+        inspected_headers = inspected.get("headers") or []
+        inspected_rows = inspected.get("rows") or []
+        inspected_mapping = inspected.get("mapping") or {}
+        parsed_txs, meta = csv_parser.parse(file_bytes, column_overrides=column_overrides)
     else:
         if ext == "xls" and not file_bytes[:4] == b"PK\x03\x04":
             raise ConverterError(
@@ -356,73 +406,179 @@ def convert_tabular_statement(
                 "Legacy .xls binary spreadsheets are not supported. Please save as .xlsx or .csv and upload again.",
                 400,
             )
+        xl_parser = ExcelStatementParser(card_id=0)
         try:
-            wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
-            ws = wb.active
-            sample_lines = []
-            for idx, r in enumerate(ws.iter_rows(values_only=True)):
-                if idx >= 30:
-                    break
-                sample_lines.append(" ".join(str(c or "") for c in r))
-            raw_text_for_detection = "\n".join(sample_lines)
-            wb.close()
+            inspected = xl_parser.inspect_workbook(file_bytes, sheet_name=sheet_name)
         except Exception:
             raise ConverterError(
                 "malformed_excel",
                 "This Excel file could not be opened. Please upload a valid .xlsx statement.",
                 400,
             )
-        parsed_txs, meta = ExcelStatementParser(card_id=0).parse(file_bytes)
+        sheet_names = inspected.get("sheet_names") or []
+        selected_sheet = inspected.get("selected_sheet") or ""
+        inspected_headers = inspected.get("headers") or []
+        inspected_rows = inspected.get("rows") or []
+        inspected_mapping = inspected.get("mapping") or {}
+        summary_sheet_meta = inspected.get("summary_sheet_metadata") or {}
+
+        sample_lines = [" ".join(str(c or "") for c in inspected_headers)]
+        for r in inspected_rows[:30]:
+            sample_lines.append(" ".join(str(c or "") for c in r))
+        raw_text_for_detection = "\n".join(sample_lines)
+
+        try:
+            parsed_txs, meta = xl_parser.parse(
+                file_bytes,
+                sheet_name=selected_sheet or sheet_name,
+                column_overrides=column_overrides,
+            )
+        except Exception:
+            raise ConverterError(
+                "malformed_excel",
+                "This Excel file could not be opened. Please upload a valid .xlsx statement.",
+                400,
+            )
 
     if not parsed_txs:
+        preview_rows = _stringify_preview_rows(inspected_rows)
+        if allow_manual_mapping and not column_overrides and len(inspected_headers) >= 2 and len(preview_rows) >= 1:
+            raise ConverterColumnMappingRequired(
+                headers=inspected_headers,
+                sample_rows=preview_rows,
+                suggested_mapping=inspected_mapping,
+                sheet_names=sheet_names,
+                selected_sheet=selected_sheet,
+                reason="We could read your spreadsheet, but we need you to confirm which columns contain the Date, Description, and Debit/Credit/Amount.",
+            )
         raise ConverterError(
             "empty_statement",
             "We couldn't find any valid transactions in this file. Please upload a bank or credit card statement.",
             422,
         )
 
-    # Detect bank & statement type from headers + descriptions
+    headers_lower = [str(h or "").strip().lower() for h in (meta.get("headers") or inspected_headers)]
+    header_blob = " | ".join(headers_lower)
+
+    # Detect bank from explicit override -> Statement Summary -> Bank column -> text
+    row_banks = [
+        str((pt.original_row or {}).get("__cw_bank") or "").strip()
+        for pt in parsed_txs
+        if (pt.original_row or {}).get("__cw_bank")
+    ]
     desc_blob = raw_text_for_detection + "\n" + "\n".join(t.cleaned_description for t in parsed_txs[:40])
     det_bank = detect_uae_bank(desc_blob)
-    bank_name = (
-        bank_override.strip()
-        if (bank_override and bank_override.strip())
-        else (canonical_bank_name(det_bank) or det_bank or "Uploaded Statement")
-    )
-    bank_conf = "high" if (bank_override or det_bank) else "uncertain"
 
+    if bank_override and bank_override.strip():
+        bank_name = bank_override.strip()
+        bank_conf = "high"
+    elif summary_sheet_meta.get("bank_name"):
+        bank_name = summary_sheet_meta["bank_name"]
+        bank_conf = "high"
+    elif row_banks:
+        bank_name = canonical_bank_name(row_banks[0]) or row_banks[0]
+        bank_conf = "high"
+    elif det_bank:
+        bank_name = canonical_bank_name(det_bank) or det_bank
+        bank_conf = "high"
+    else:
+        bank_name = "Uploaded Statement"
+        bank_conf = "uncertain"
+
+    # Statement Type Detection: NEVER let a "CREDIT CARD PAYMENT" line in a bank account flip type to credit_card!
     if statement_type_override in ("bank_account", "credit_card"):
         stmt_type = statement_type_override
         stmt_conf = "high"
+    elif summary_sheet_meta.get("statement_type") in ("bank_account", "credit_card"):
+        stmt_type = summary_sheet_meta["statement_type"]
+        stmt_conf = "high"
     else:
-        up = desc_blob.upper()
-        has_acct = any(k in up for k in ("RUNNING BALANCE", "VALUE DATE", "SALARY", "IBAN", "CURRENT ACCOUNT", "SAVINGS ACCOUNT"))
-        has_cc = any(k in up for k in ("CREDIT CARD", "POSTING DATE", "PAYMENT RECEIVED", "INSTALLMENT", "EMI", "CREDIT SHIELD", "CASHBACK"))
-        if has_acct and not has_cc:
+        has_acct_headers = any(
+            h in header_blob
+            for h in ("value date", "running balance", "masked account", "balance")
+        )
+        has_cc_headers = any(
+            h in header_blob
+            for h in ("posting date", "emi information", "masked card number", "original foreign amount")
+        )
+        tx_types_set = {
+            str((pt.original_row or {}).get("__cw_tx_type") or "").strip().lower()
+            for pt in parsed_txs
+            if (pt.original_row or {}).get("__cw_tx_type")
+        }
+        has_cc_tx_types = bool(
+            tx_types_set & {"purchase", "card repayment", "instalment principal", "interest & financing charge"}
+        )
+
+        if has_acct_headers and not has_cc_headers and not has_cc_tx_types:
             stmt_type, stmt_conf = "bank_account", "high"
-        elif has_cc and not has_acct:
+        elif (has_cc_headers or has_cc_tx_types) and not has_acct_headers:
             stmt_type, stmt_conf = "credit_card", "high"
         else:
-            stmt_type, stmt_conf = ("credit_card" if any(REPAYMENT_RE.search(t.cleaned_description) for t in parsed_txs) else "bank_account"), "uncertain"
+            has_salary = any(_INCOME_RE.search(t.cleaned_description) for t in parsed_txs)
+            has_balance = any((t.original_row or {}).get("__cw_balance") is not None for t in parsed_txs)
+            has_cc_repay = any(
+                REPAYMENT_RE.search(t.cleaned_description) and (t.transaction_type or "").lower() == "credit"
+                for t in parsed_txs
+            )
+            if has_salary or has_balance:
+                stmt_type, stmt_conf = "bank_account", "high" if (has_salary and has_balance) else "uncertain"
+            elif has_cc_repay:
+                stmt_type, stmt_conf = "credit_card", "high"
+            else:
+                stmt_type, stmt_conf = "bank_account", "uncertain"
 
-    currency = "AED"
-    for cur in ("USD", "EUR", "GBP", "SAR"):
-        if re.search(rf"\b{cur}\b", raw_text_for_detection.upper()) and "AED" not in raw_text_for_detection.upper():
-            currency = cur
-            break
+    # Currency detection (Summary sheet -> Currency column -> text -> AED default)
+    row_currencies = [
+        str((pt.original_row or {}).get("__cw_currency") or "").strip().upper()
+        for pt in parsed_txs
+        if (pt.original_row or {}).get("__cw_currency")
+    ]
+    if summary_sheet_meta.get("currency"):
+        currency = summary_sheet_meta["currency"]
+    elif row_currencies:
+        currency = row_currencies[0]
+    else:
+        currency = "AED"
+        for cur in ("USD", "EUR", "GBP", "SAR"):
+            if re.search(rf"\b{cur}\b", raw_text_for_detection.upper()) and "AED" not in raw_text_for_detection.upper():
+                currency = cur
+                break
+
+    masked_id = summary_sheet_meta.get("masked_identifier") or ""
+    if not masked_id:
+        for pt in parsed_txs[:5]:
+            orow = pt.original_row or {}
+            cand_id = str(orow.get("Masked Account") or orow.get("Masked Card Number") or "").strip()
+            if cand_id:
+                masked_id = cand_id
+                break
 
     converted: List[ConvertedTransaction] = []
     tot_dr = ZERO
     tot_cr = ZERO
+    last_running_bal: Optional[Decimal] = None
+    first_running_bal: Optional[Decimal] = None
+    first_tx_delta: Optional[Decimal] = None
+
     for pt in parsed_txs:
         amt = q2(D(abs(pt.amount)))
         if amt <= ZERO:
             continue
+        orow = pt.original_row or {}
         direction = "credit" if (pt.transaction_type or "debit").lower() == "credit" else "debit"
         if direction == "debit":
             tot_dr += amt
         else:
             tot_cr += amt
+
+        run_bal_raw = orow.get("__cw_balance")
+        run_bal = q2(D(run_bal_raw)) if run_bal_raw is not None else None
+        if run_bal is not None:
+            if first_running_bal is None:
+                first_running_bal = run_bal
+                first_tx_delta = amt if direction == "credit" else -amt
+            last_running_bal = run_bal
 
         if stmt_type == "credit_card":
             tx_lbl, raw_bucket = classify_credit_card_tx_type(pt.cleaned_description, direction, bank_name=bank_name)
@@ -432,24 +588,81 @@ def convert_tabular_statement(
             raw_bucket = "credit" if direction == "credit" else "debit"
             emi_info = ""
 
+        val_d = date.fromisoformat(orow["__cw_value_date"]) if orow.get("__cw_value_date") else None
+        post_d = date.fromisoformat(orow["__cw_posting_date"]) if orow.get("__cw_posting_date") else None
+        clean_m = str(orow.get("__cw_clean_merchant") or "").strip() or normalize_display_merchant(pt.cleaned_description)
+
         converted.append(
             ConvertedTransaction(
                 transaction_date=pt.parsed_date,
+                value_date=val_d,
+                posting_date=post_d,
                 original_description=pt.raw_description or pt.cleaned_description,
-                clean_merchant=normalize_display_merchant(pt.cleaned_description),
+                clean_merchant=clean_m,
                 transaction_type=tx_lbl,
                 direction=direction,
                 debit=amt if direction == "debit" else None,
                 credit=amt if direction == "credit" else None,
-                currency=currency,
+                running_balance=run_bal,
+                currency=str(orow.get("__cw_currency") or currency),
                 suggested_category=categorize_analyser_spending(pt.cleaned_description) if direction == "debit" else "",
                 emi_info=emi_info,
                 bank=bank_name,
-                masked_identifier="",
+                masked_identifier=masked_id,
                 source_page=1,
                 raw_bucket=raw_bucket,
             )
         )
+
+    if not converted:
+        raise ConverterError(
+            "empty_statement",
+            "We couldn't find any valid transactions in this file. Please upload a bank or credit card statement.",
+            422,
+        )
+
+    opening_bal = (
+        q2(D(summary_sheet_meta["opening_balance"]))
+        if summary_sheet_meta.get("opening_balance") is not None
+        else (
+            q2(first_running_bal - first_tx_delta)
+            if (stmt_type == "bank_account" and first_running_bal is not None and first_tx_delta is not None)
+            else None
+        )
+    )
+    closing_bal = (
+        q2(D(summary_sheet_meta["closing_balance"]))
+        if summary_sheet_meta.get("closing_balance") is not None
+        else last_running_bal
+    )
+
+    rec_status = "unable_to_verify"
+    rec_label = "Unable to verify statement totals."
+    rec_notes = [f"Extracted {len(converted)} transactions from {ext.upper()}."]
+    rec_var: Optional[Decimal] = None
+
+    if opening_bal is not None and closing_bal is not None:
+        if stmt_type == "bank_account":
+            computed_cb = q2(opening_bal + tot_cr - tot_dr)
+        else:
+            computed_cb = q2(opening_bal + tot_dr - tot_cr)
+        rec_var = q2(computed_cb - closing_bal)
+        if abs(rec_var) <= Decimal("0.01"):
+            rec_status = "verified"
+            rec_label = "Verified against statement totals."
+            rec_notes = [
+                f"Opening ({currency} {opening_bal:,.2f}) + Credits ({currency} {tot_cr:,.2f}) - Debits ({currency} {tot_dr:,.2f}) = Closing ({currency} {closing_bal:,.2f})."
+                if stmt_type == "bank_account"
+                else f"Previous ({currency} {opening_bal:,.2f}) + Debits ({currency} {tot_dr:,.2f}) - Credits ({currency} {tot_cr:,.2f}) = Closing ({currency} {closing_bal:,.2f})."
+            ]
+        else:
+            rec_status = "review_recommended"
+            rec_label = "Converted - review recommended."
+            rec_notes = [
+                f"Calculated closing balance ({currency} {computed_cb:,.2f}) differs from sheet closing balance ({currency} {closing_bal:,.2f}) by {currency} {abs(rec_var):,.2f}."
+            ]
+    elif closing_bal is not None:
+        rec_notes.append(f"Closing balance from running balance column: {currency} {closing_bal:,.2f}.")
 
     dates = [t.transaction_date for t in converted]
     return ConversionResult(
@@ -462,19 +675,20 @@ def convert_tabular_statement(
         statement_end_date=max(dates),
         statement_issue_date=None,
         payment_due_date=None,
-        masked_identifier="",
+        masked_identifier=masked_id,
         table_structure=f"{ext}_import",
         total_pages=1,
         pages_processed=1,
         duplicate_pages_skipped=0,
         include_categories=True,
+        extracted_opening_balance=opening_bal,
+        extracted_closing_balance=closing_bal,
         calculated_total_debits=q2(tot_dr),
         calculated_total_credits=q2(tot_cr),
-        reconciliation_status="unable_to_verify",
-        reconciliation_label="Unable to verify statement totals.",
-        reconciliation_notes=[
-            f"Extracted {len(converted)} transactions from {ext.upper()}. Opening and closing statement balances are not included in tabular exports."
-        ],
+        reconciliation_status=rec_status,
+        reconciliation_label=rec_label,
+        reconciliation_notes=rec_notes,
+        reconciliation_variance=rec_var,
         transactions=converted,
         is_sample=False,
     )
@@ -486,6 +700,9 @@ def ingest_any_statement(
     password: Optional[str] = None,
     bank_override: Optional[str] = None,
     statement_type_override: Optional[str] = None,
+    sheet_name: Optional[str] = None,
+    column_overrides: Optional[Dict[str, Optional[int]]] = None,
+    allow_manual_mapping: bool = True,
 ) -> ConversionResult:
     ext = (filename or "").rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
     if ext in ("csv", "xlsx", "xls") and b"%PDF-" not in file_bytes[:1024]:
@@ -494,6 +711,9 @@ def ingest_any_statement(
             filename=filename,
             bank_override=bank_override,
             statement_type_override=statement_type_override,
+            sheet_name=sheet_name,
+            column_overrides=column_overrides,
+            allow_manual_mapping=allow_manual_mapping,
         )
     return convert_pdf_statement(
         file_bytes=file_bytes,
@@ -1138,7 +1358,13 @@ def build_analysis_report(
                 "default_reduction_pct": 10 if c["category"] in ("Dining", "Food Delivery", "Online Shopping", "Entertainment") else 0,
             })
 
-    # --- Step 10: Primary 4 Metrics Tailored to Statement Type ---
+    # --- Step 10: Primary 4 Metrics & Transparent "How We Calculate" Reconciliation ---
+    net_eligible_expenses = q2(net_purchases + net_bank_charges)
+    non_card_transfers_out = q2(max(ZERO, transfers_out - card_repayments))
+
+    def _fmt_c(val: Decimal) -> str:
+        return f"{currency} {q2(val):,.2f}"
+
     if is_cc:
         primary_metrics = [
             {
@@ -1170,6 +1396,23 @@ def build_analysis_report(
                 "subtext": "Payments toward card balance (not income)",
             },
         ]
+        formula_parts = [f"Gross Purchases ({_fmt_c(gross_purchases)})"]
+        if merchant_refunds > ZERO:
+            formula_parts.append(f"- Merchant Refunds ({_fmt_c(merchant_refunds)})")
+        formula_summary = f"{' '.join(formula_parts)} = Net Purchases ({_fmt_c(net_purchases)})"
+        category_basis_label = (
+            f"Category shares are calculated against {_fmt_c(category_total_base)} "
+            f"({'net purchases after matched refunds' if applied_refund_total > ZERO else 'gross purchases before unmatched refunds'}). "
+            f"Bank charges ({_fmt_c(net_bank_charges)}), instalments ({_fmt_c(instalments)}), and card repayments ({_fmt_c(card_repayments)}) are shown separately."
+        )
+        calc_lines = [
+            {"key": "gross_purchases", "label": "Gross Purchases", "amount": money_float(q2(gross_purchases)), "operator": "+", "note": f"{len(spend_rows)} consumer purchase transaction(s) before refunds"},
+            {"key": "merchant_refunds", "label": "Merchant Refunds", "amount": money_float(q2(merchant_refunds)), "operator": "-", "note": f"{len(refund_rows)} refund credit(s) reducing net purchases" + (f" ({_fmt_c(unmatched_refunds)} from prior period / unmatched category)" if unmatched_refunds > ZERO else "")},
+            {"key": "net_purchases", "label": "Net Purchases", "amount": money_float(net_purchases), "operator": "=", "highlight": True, "note": "Gross Purchases minus Merchant Refunds"},
+            {"key": "net_bank_charges", "label": "Interest & Bank Charges", "amount": money_float(net_bank_charges), "operator": "separate", "note": "Interest, fees, insurance & VAT net of fee waivers (tracked separately from merchant categories)"},
+            {"key": "instalments", "label": "Instalments (EMI / EPP)", "amount": money_float(q2(instalments)), "operator": "separate", "note": "Billed monthly instalment principal (kept separate to avoid double-counting financed purchases)"},
+            {"key": "card_repayments", "label": "Card Repayments", "amount": money_float(q2(card_repayments)), "operator": "excluded", "note": "Payments made toward your credit card balance (neither income nor spending)"},
+        ]
     else:
         primary_metrics = [
             {
@@ -1181,14 +1424,14 @@ def build_analysis_report(
             },
             {
                 "key": "eligible_expenses",
-                "label": "Eligible Expenses",
-                "amount": money_float(q2(net_purchases + net_bank_charges)),
+                "label": "Net Eligible Expenses",
+                "amount": money_float(net_eligible_expenses),
                 "tone": "blue",
-                "subtext": f"{len(spend_rows)} expense(s) + bank charges",
+                "subtext": f"Gross {_fmt_c(gross_purchases)} + charges - refunds",
             },
             {
                 "key": "transfers",
-                "label": "Transfers & Card Bills",
+                "label": "Transfers & Card Repayments",
                 "amount": money_float(q2(transfers_out)),
                 "tone": "purple",
                 "subtext": "Excluded from consumer spending",
@@ -1201,6 +1444,37 @@ def build_analysis_report(
                 "subtext": "Total credits minus total debits",
             },
         ]
+        formula_parts = [f"Gross Purchases ({_fmt_c(gross_purchases)})"]
+        if net_bank_charges > ZERO:
+            formula_parts.append(f"+ Bank Charges ({_fmt_c(net_bank_charges)})")
+        if merchant_refunds > ZERO:
+            formula_parts.append(f"- Merchant Refunds ({_fmt_c(merchant_refunds)})")
+        formula_summary = f"{' '.join(formula_parts)} = Net Eligible Expenses ({_fmt_c(net_eligible_expenses)})"
+        category_basis_label = (
+            f"Category percentages divide each category by {_fmt_c(category_total_base)} "
+            f"({'gross categorised purchases' if unmatched_refunds > ZERO or applied_refund_total == ZERO else 'categorised purchases after matched refunds'}). "
+            f"Bank charges ({_fmt_c(net_bank_charges)}) are tracked in the Bank Charges section"
+            + (f" and unmatched merchant refunds ({_fmt_c(unmatched_refunds)}) are deducted at the Net Eligible Expenses total." if unmatched_refunds > ZERO else ".")
+        )
+        calc_lines = [
+            {"key": "gross_purchases", "label": "Gross Purchases (Categorised Spend)", "amount": money_float(q2(gross_purchases)), "operator": "+", "note": f"{len(spend_rows)} eligible spending transaction(s) matching the category chart total"},
+            {"key": "net_bank_charges", "label": "Bank Charges (Fees, Interest & VAT)", "amount": money_float(net_bank_charges), "operator": "+", "note": "Bank service fees, FX/SWIFT charges & VAT shown separately in Bank Charges"},
+            {"key": "merchant_refunds", "label": "Merchant Refunds", "amount": money_float(q2(merchant_refunds)), "operator": "-", "note": f"{len(refund_rows)} refund credit(s) reducing net expenses" + (f" ({_fmt_c(unmatched_refunds)} not matched to a purchase in the same category on this statement)" if unmatched_refunds > ZERO else "")},
+            {"key": "net_eligible_expenses", "label": "Net Eligible Expenses", "amount": money_float(net_eligible_expenses), "operator": "=", "highlight": True, "note": "Gross Purchases + Bank Charges minus Merchant Refunds"},
+            {"key": "transfers", "label": "Transfers & Cash Withdrawals", "amount": money_float(non_card_transfers_out), "operator": "excluded", "note": "Internal transfers & ATM cash withdrawals excluded from consumer expenses"},
+            {"key": "card_repayments", "label": "Card Repayments", "amount": money_float(q2(card_repayments)), "operator": "excluded", "note": "Credit card bill payments excluded to avoid double-counting card purchases"},
+            {"key": "net_account_movement", "label": "Net Account Movement", "amount": money_float(net_account_movement), "operator": "summary", "note": f"Total Credits ({_fmt_c(conv.calculated_total_credits)}) minus Total Debits ({_fmt_c(conv.calculated_total_debits)})"},
+        ]
+
+    calculation_breakdown = {
+        "statement_type": conv.statement_type,
+        "headline_metric_label": "Net Purchases" if is_cc else "Net Eligible Expenses",
+        "headline_metric_amount": money_float(net_purchases if is_cc else net_eligible_expenses),
+        "formula_summary": formula_summary,
+        "category_chart_denominator": money_float(category_total_base),
+        "category_chart_basis_label": category_basis_label,
+        "lines": calc_lines,
+    }
 
     # --- Build Final Structured Payload ---
     return {
@@ -1230,12 +1504,14 @@ def build_analysis_report(
             "total_credits": money_float(conv.calculated_total_credits),
         },
         "primary_metrics": primary_metrics,
+        "calculation_breakdown": calculation_breakdown,
         "detailed_totals": {
             "gross_purchases": money_float(q2(gross_purchases)),
             "merchant_refunds": money_float(q2(merchant_refunds)),
             "applied_refunds": money_float(q2(applied_refund_total)),
             "unmatched_refunds": money_float(q2(unmatched_refunds)),
             "net_purchases": money_float(net_purchases),
+            "net_eligible_expenses": money_float(net_eligible_expenses),
             "instalments": money_float(q2(instalments)),
             "gross_bank_charges": money_float(q2(gross_bank_charges)),
             "fee_reversals": money_float(q2(fee_reversals)),
@@ -1244,6 +1520,7 @@ def build_analysis_report(
             "cashback_credits": money_float(q2(cashback_credits)),
             "verified_income": money_float(q2(verified_income)),
             "transfers_out": money_float(q2(transfers_out)),
+            "transfers_only_out": money_float(non_card_transfers_out),
             "transfers_in": money_float(q2(transfers_in)),
             "other_credits": money_float(q2(other_credits)),
             "net_account_movement": money_float(net_account_movement),

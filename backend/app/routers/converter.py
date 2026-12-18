@@ -142,6 +142,34 @@ def _sweep_expired() -> None:
         _sweep_expired_locked(time.time())
 
 
+_sweeper_started = False
+
+
+def _start_background_sweeper() -> None:
+    """
+    Daemon sweeper that actively purges expired guest sessions and unlock slots
+    every 30 seconds so abandoned sessions never linger in RAM during idle periods.
+    """
+    global _sweeper_started
+    if _sweeper_started:
+        return
+    _sweeper_started = True
+
+    def _loop() -> None:
+        while True:
+            time.sleep(30.0)
+            try:
+                _sweep_expired()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_loop, name="cw_conv_ttl_sweeper", daemon=True)
+    t.start()
+
+
+_start_background_sweeper()
+
+
 def _check_rate_limit(request: Request) -> None:
     client_ip = request.client.host if request.client else "unknown"
     now = time.time()
@@ -347,8 +375,14 @@ async def convert_statement_endpoint(
     owner_secret = _ensure_owner_cookie(request, response)
     owner_hash = _hash_owner_secret(owner_secret)
 
-    # Read up to max_file_bytes + 1 so oversized uploads are rejected cleanly before parsing
-    raw_bytes = await file.read(CONVERTER_MAX_FILE_BYTES + 1)
+    # Read up to max_file_bytes + 1 and immediately close UploadFile to unlink any spooled temp handle
+    try:
+        raw_bytes = await file.read(CONVERTER_MAX_FILE_BYTES + 1)
+    finally:
+        try:
+            await file.close()
+        except Exception:
+            pass
     if len(raw_bytes) > CONVERTER_MAX_FILE_BYTES:
         mb = CONVERTER_MAX_FILE_BYTES // (1024 * 1024)
         record_conversion_event(db, "converter_failed", source="converter_tool", commit=True)
@@ -714,6 +748,7 @@ def clear_converter_session(
 
     cleared = False
     with _store_lock:
+        _sweep_expired_locked(time.time())
         sess = _sessions.get(session_id)
         if sess and owner_hash and secrets.compare_digest(sess.owner_hash, owner_hash):
             sess.raw_pdf_bytes = None
@@ -724,6 +759,13 @@ def clear_converter_session(
             slot.encrypted_pdf_bytes = b""
             _pending_unlocks.pop(session_id, None)
             cleared = True
+        # Also clear any stale pending unlock slots belonging to this same guest browser cookie
+        if owner_hash:
+            for uk in [k for k, v in _pending_unlocks.items() if secrets.compare_digest(v.owner_hash, owner_hash)]:
+                u = _pending_unlocks.pop(uk, None)
+                if u:
+                    u.encrypted_pdf_bytes = b""
+                    cleared = True
 
     return {"status": "cleared", "cleared": cleared}
 

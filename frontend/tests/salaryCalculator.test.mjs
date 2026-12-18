@@ -198,3 +198,34 @@ test('Emergency Fund, UAE Rent Cheque Planner, 50/30/20 & Smart Insights', () =>
   const ins = generateSmartInsights(b, s, ef);
   assert.ok(ins.length >= 2 && ins.length <= 4);
 });
+
+test('Audit #8: Negative cash flow AED 10,000 salary vs AED 12,500 expenses reports shortfall projections & 25% excess', () => {
+  const b = createSampleBudget();
+  b.income.salary = 10000;
+  const s = calculateBudgetSummary(b);
+
+  assert.equal(s.totalMonthlyIncome, 10000);
+  assert.equal(s.totalMonthlyExpenses, 12500);
+  assert.equal(s.isShortfall, true);
+  assert.equal(s.shortfallAmount, 2500);
+  assert.equal(s.projectedAnnualShortfall, 30000);
+  assert.equal(s.projectedFiveYearShortfall, 150000);
+  assert.equal(s.expenseExcessPct, 25);
+  assert.match(s.shortfallExplanation, /Expenses exceed income by 25%/i);
+
+  const insights = generateSmartInsights(b, s);
+  assert.ok(insights.some((i) => /25%/.test(i.text) && /30,000/.test(i.text)));
+
+  // Mode sync check: quickSummary totals reconcile with detailed expense total
+  const quickSum =
+    s.quickSummary.rentAndHousing +
+    s.quickSummary.groceriesAndHousehold +
+    s.quickSummary.utilitiesAndMobile +
+    s.quickSummary.transportation +
+    s.quickSummary.loansAndEmis +
+    s.quickSummary.remittances +
+    s.quickSummary.otherExpenses;
+  // Note: rentAndHousing includes utilities/internet, so subtract overlap of utilities/internet
+  assert.equal(s.quickSummary.salary, 10000);
+  assert.ok(quickSum >= s.totalMonthlyExpenses);
+});

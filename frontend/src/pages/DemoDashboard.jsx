@@ -31,13 +31,9 @@ import {
 } from 'recharts';
 import {
   DEMO_CARDS,
-  DEMO_MONTHLY_COMPARISON,
-  DEMO_CATEGORY_COLORS,
   DEMO_MERCHANTS,
-  DEMO_EMIS,
-  DEMO_FINANCE_CHARGES,
-  DEMO_SUBSCRIPTIONS,
-  DEMO_SAVINGS_OPPORTUNITIES,
+  DEMO_CATEGORY_COLORS,
+  computeDemoScopeMetrics,
 } from '../data/demoData';
 import { formatCurrency } from '../utils/currency';
 import { trackConversionEvent } from '../utils/analytics';
@@ -74,16 +70,25 @@ function ChartTooltip({ active, payload, label }) {
   );
 }
 
-export default function DemoDashboard({ onBackToHome, onStartFree, onSignIn }) {
+export default function DemoDashboard({ onBackToHome, onStartFree, onSignIn, onOpenFreeTool }) {
   const [selectedCardId, setSelectedCardId] = useState('all');
   const [paidCardIds, setPaidCardIds] = useState({});
   const [merchantSearch, setMerchantSearch] = useState('');
   const [merchantCategoryFilter, setMerchantCategoryFilter] = useState('All');
 
-  const filteredCards = useMemo(
-    () => (selectedCardId === 'all' ? DEMO_CARDS : DEMO_CARDS.filter((c) => c.id === selectedCardId)),
-    [selectedCardId]
+  const demoScope = useMemo(
+    () => computeDemoScopeMetrics(selectedCardId, paidCardIds),
+    [selectedCardId, paidCardIds]
   );
+
+  const filteredCards = demoScope.cards;
+  const filteredEmis = demoScope.emis;
+  const filteredFinanceCharges = demoScope.charges;
+  const filteredSubscriptions = demoScope.subs;
+  const filteredSavings = demoScope.savings;
+  const categoryChartData = demoScope.categoryChartData;
+  const monthlyComparisonData = demoScope.monthlyComparisonData;
+  const kpis = demoScope.kpis;
 
   const filteredMerchants = useMemo(() => {
     const base =
@@ -103,112 +108,6 @@ export default function DemoDashboard({ onBackToHome, onStartFree, onSignIn }) {
       })
       .sort((a, b) => b.amount - a.amount);
   }, [selectedCardId, merchantSearch, merchantCategoryFilter]);
-
-  const filteredEmis = useMemo(
-    () => (selectedCardId === 'all' ? DEMO_EMIS : DEMO_EMIS.filter((e) => e.cardId === selectedCardId)),
-    [selectedCardId]
-  );
-
-  const filteredFinanceCharges = useMemo(
-    () =>
-      selectedCardId === 'all'
-        ? DEMO_FINANCE_CHARGES
-        : DEMO_FINANCE_CHARGES.filter((f) => f.cardId === selectedCardId),
-    [selectedCardId]
-  );
-
-  const filteredSubscriptions = useMemo(
-    () =>
-      selectedCardId === 'all'
-        ? DEMO_SUBSCRIPTIONS
-        : DEMO_SUBSCRIPTIONS.filter((s) => s.cardId === selectedCardId),
-    [selectedCardId]
-  );
-
-  const filteredSavings = useMemo(
-    () =>
-      selectedCardId === 'all'
-        ? DEMO_SAVINGS_OPPORTUNITIES
-        : DEMO_SAVINGS_OPPORTUNITIES.filter((s) => s.cardIds.includes(selectedCardId)),
-    [selectedCardId]
-  );
-
-  const categoryChartData = useMemo(() => {
-    const map = {};
-    const merchantsForScope =
-      selectedCardId === 'all'
-        ? DEMO_MERCHANTS
-        : DEMO_MERCHANTS.filter((m) => m.cardId === selectedCardId);
-    for (const m of merchantsForScope) {
-      map[m.category] = (map[m.category] || 0) + m.amount;
-    }
-    const financeSum = filteredFinanceCharges.reduce((s, f) => s + f.amount, 0);
-    if (financeSum > 0) {
-      map['Finance & Fees'] = (map['Finance & Fees'] || 0) + financeSum;
-    }
-    const entries = Object.entries(map)
-      .map(([name, value]) => ({
-        name,
-        value: Number(value.toFixed(2)),
-        color: DEMO_CATEGORY_COLORS[name] || '#64748b',
-      }))
-      .sort((a, b) => b.value - a.value);
-    const total = entries.reduce((sum, e) => sum + e.value, 0) || 1;
-    return entries.map((e) => ({ ...e, pct: Math.round((e.value / total) * 100) }));
-  }, [selectedCardId, filteredFinanceCharges]);
-
-  const monthlyComparisonData = useMemo(() => {
-    return DEMO_MONTHLY_COMPARISON.map((row) => {
-      const total =
-        selectedCardId === 'all'
-          ? row['demo-adcb'] + row['demo-enbd'] + row['demo-hsbc']
-          : row[selectedCardId] || 0;
-      return {
-        month: row.month,
-        Spend: total,
-      };
-    });
-  }, [selectedCardId]);
-
-  const kpis = useMemo(() => {
-    const monthlySpend = filteredCards.reduce((s, c) => s + c.monthly_spend, 0);
-    const totalDue = filteredCards.reduce(
-      (s, c) => s + (paidCardIds[c.id] ? 0 : c.statement_total_due),
-      0
-    );
-    const totalOutstanding = filteredCards.reduce((s, c) => s + c.statement_current_balance, 0);
-    const totalLimit = filteredCards.reduce((s, c) => s + c.credit_limit, 0);
-    const utilPct = totalLimit > 0 ? Math.round((totalOutstanding / totalLimit) * 1000) / 10 : 0;
-    const emiMonthly = filteredEmis.reduce((s, e) => s + e.monthlyAmount, 0);
-    const financeTotal = filteredFinanceCharges.reduce((s, f) => s + f.amount, 0);
-    const subMonthly = filteredSubscriptions.reduce((s, x) => s + x.amount, 0);
-    const savingsMonthly = filteredSavings.reduce((s, x) => s + x.estimatedMonthlyAed, 0);
-
-    const lastMonth = monthlyComparisonData[monthlyComparisonData.length - 1]?.Spend || 0;
-    const prevMonth = monthlyComparisonData[monthlyComparisonData.length - 2]?.Spend || 1;
-    const momDeltaPct = Math.round(((lastMonth - prevMonth) / prevMonth) * 1000) / 10;
-
-    return {
-      monthlySpend,
-      totalDue,
-      totalOutstanding,
-      totalLimit,
-      utilPct,
-      emiMonthly,
-      financeTotal,
-      subMonthly,
-      savingsMonthly,
-      momDeltaPct,
-    };
-  }, [
-    filteredCards,
-    paidCardIds,
-    filteredEmis,
-    filteredFinanceCharges,
-    filteredSubscriptions,
-    filteredSavings,
-    monthlyComparisonData,
-  ]);
 
   const availableMerchantCategories = useMemo(() => {
     const set = new Set(DEMO_MERCHANTS.map((m) => m.category));
@@ -270,9 +169,20 @@ export default function DemoDashboard({ onBackToHome, onStartFree, onSignIn }) {
             <button
               type="button"
               onClick={() => handleStartFreeClick('demo_banner')}
+              className="hidden md:inline-flex items-center min-h-[40px] px-3 py-2 rounded-xl border border-slate-700 text-xs font-semibold text-slate-200 hover:text-white hover:bg-slate-800/80 transition whitespace-nowrap"
+            >
+              Create Free Account
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onOpenFreeTool
+                  ? onOpenFreeTool('/bank-statement-analyser')
+                  : (window.location.href = '/bank-statement-analyser')
+              }
               className="inline-flex items-center gap-1.5 min-h-[40px] px-3 sm:px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-lg shadow-blue-600/30 transition active:scale-95 whitespace-nowrap"
             >
-              <span className="sm:hidden">Start Free</span>
+              <span className="sm:hidden">Analyse Free</span>
               <span className="hidden sm:inline">Analyse My Statement Free</span>
               <ArrowRight className="w-3.5 h-3.5 shrink-0" />
             </button>
@@ -428,6 +338,41 @@ export default function DemoDashboard({ onBackToHome, onStartFree, onSignIn }) {
           </div>
         </section>
 
+        {/* Transparent Demo Reconciliation Strip */}
+        <section
+          aria-label="How demo totals reconcile"
+          className="rounded-2xl bg-slate-900/75 border border-slate-800 px-4 py-3 text-xs text-slate-300 space-y-1.5"
+        >
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-bold text-white">Reconciled Monthly Spend:</span>
+            <span className="font-mono text-blue-300">
+              Net Purchases {formatCurrency(kpis.netPurchases)}
+            </span>
+            <span className="text-slate-500">+</span>
+            <span className="font-mono text-purple-300">
+              EMIs {formatCurrency(kpis.emiMonthly)}
+            </span>
+            <span className="text-slate-500">+</span>
+            <span className="font-mono text-rose-300">
+              Finance &amp; Charges {formatCurrency(kpis.financeTotal)}
+            </span>
+            <span className="text-slate-500">=</span>
+            <span className="font-mono font-bold text-white">
+              {formatCurrency(kpis.monthlySpend)}
+            </span>
+          </div>
+          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span>
+              Gross purchases {formatCurrency(kpis.grossPurchases)}
+              {kpis.merchantRefunds > 0 ? ` minus merchant refunds ${formatCurrency(kpis.merchantRefunds)}` : ''}
+            </span>
+            <span>•</span>
+            <span>
+              Prior card repayments ({formatCurrency(kpis.repaymentsTotal)}) are excluded from spending
+            </span>
+          </div>
+        </section>
+
         {/* Sample Credit Cards & Upcoming Payment Dates */}
         <section aria-label="Sample credit cards and upcoming payment dates" className="space-y-3.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -442,11 +387,14 @@ export default function DemoDashboard({ onBackToHome, onStartFree, onSignIn }) {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredCards.map((card) => {
+              const isPaid = Boolean(paidCardIds[card.id]);
+              const effectiveBalance = isPaid
+                ? Math.max(0, Number((card.statement_current_balance - card.statement_total_due).toFixed(2)))
+                : card.statement_current_balance;
               const util = Math.min(
                 100,
-                Math.round((card.statement_current_balance / card.credit_limit) * 100)
+                Math.round((effectiveBalance / card.credit_limit) * 100)
               );
-              const isPaid = Boolean(paidCardIds[card.id]);
               return (
                 <div
                   key={card.id}
@@ -467,7 +415,7 @@ export default function DemoDashboard({ onBackToHome, onStartFree, onSignIn }) {
                       <div className="flex items-center justify-between text-[11px] text-blue-100/85">
                         <span>Balance / Limit</span>
                         <span className="font-mono font-semibold whitespace-nowrap">
-                          {formatCurrency(card.statement_current_balance, {
+                          {formatCurrency(effectiveBalance, {
                             minimumFractionDigits: 0,
                             maximumFractionDigits: 0,
                           })}{' '}
@@ -558,10 +506,10 @@ export default function DemoDashboard({ onBackToHome, onStartFree, onSignIn }) {
               <div>
                 <h2 className="text-base font-bold text-white flex items-center gap-2">
                   <PieChartIcon className="w-4 h-4 text-blue-400" />
-                  <span>Spending by Category</span>
+                  <span>Net Purchases by Category</span>
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Auto-categorized UAE merchants and bank charges
+                  Reconciled total: <span className="font-mono font-semibold text-slate-200">{formatCurrency(kpis.categoryTotal)}</span> (EMIs &amp; bank charges shown separately)
                 </p>
               </div>
             </div>

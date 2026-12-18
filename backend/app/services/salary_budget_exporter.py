@@ -32,7 +32,18 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from .excel_exporter import sanitize_spreadsheet_text
-from .pdf_report_exporter import _VectorPDFBuilder, _fmt_money, _truncate, _wrap_text
+from .pdf_report_exporter import (
+    _VectorPDFBuilder,
+    _fit_font_size,
+    _fmt_money,
+    _wrap_to_width,
+)
+
+
+def _format_pct_clean(val: float) -> str:
+    if abs(val - round(val)) < 1e-6:
+        return f"{int(round(val))}%"
+    return f"{val:.1f}%".replace(".0%", "%")
 
 # Styling palette
 _FONT = "Calibri"
@@ -268,19 +279,46 @@ def generate_budget_planner_excel(payload: Dict[str, Any]) -> bytes:
         cell.border = _TOTAL_BORDER
     r += 2
 
-    # Key Savings & Ratios Block (100% live Excel formulas!)
+    # Key Savings & Ratios Block (100% live Excel formulas with explicit shortfall wording!)
+    tot_inc_num = float(payload.get("total_monthly_income") or 0.0)
+    tot_exp_num = float(payload.get("total_monthly_expenses") or 0.0)
+    surplus_num = float(payload.get("monthly_surplus") if payload.get("monthly_surplus") is not None else (tot_inc_num - tot_exp_num))
+    is_shortfall_xls = surplus_num < 0
+    excess_pct_xls = (
+        round(((tot_exp_num - tot_inc_num) / tot_inc_num) * 100.0, 2)
+        if (is_shortfall_xls and tot_inc_num > 0)
+        else None
+    )
+    shortfall_note_xls = (
+        f"Monthly Shortfall — expenses exceed income by {_format_pct_clean(excess_pct_xls)}"
+        if excess_pct_xls is not None
+        else "Monthly Shortfall — no monthly income entered"
+        if is_shortfall_xls
+        else "Potential monthly savings"
+    )
+
     ws_budget.cell(row=r, column=1, value="KEY FINANCIAL METRICS").font = _SEC_FONT
     r += 1
     surplus_row = r
-    ws_budget.cell(row=r, column=1, value="Monthly Remaining / Potential Savings").font = _TOTAL_FONT
+    ws_budget.cell(
+        row=r,
+        column=1,
+        value="Monthly Shortfall (Expenses Exceed Income)" if is_shortfall_xls else "Monthly Remaining / Potential Savings",
+    ).font = _TOTAL_FONT
     c_s = ws_budget.cell(row=r, column=2, value=f"=B{tot_inc_row}-B{tot_exp_row}")
     c_s.number_format = _FMT_AED
     c_sp = ws_budget.cell(row=r, column=3, value=f"=IF(B{tot_inc_row}>0,B{surplus_row}/B{tot_inc_row},0)")
     c_sp.number_format = _FMT_PCT
-    ws_budget.cell(row=r, column=4, value=f'=IF(B{surplus_row}<0,"Monthly Shortfall — expenses exceed income","Potential monthly savings")').font = _MUTED_FONT
+    ws_budget.cell(
+        row=r,
+        column=4,
+        value=f'=IF(B{surplus_row}<0,"{shortfall_note_xls}","Potential monthly savings")',
+    ).font = _MUTED_FONT
     for ci in range(1, 4):
         ws_budget.cell(row=r, column=ci).font = _TOTAL_FONT
         ws_budget.cell(row=r, column=ci).border = _TOTAL_BORDER
+        if is_shortfall_xls:
+            ws_budget.cell(row=r, column=ci).fill = _SHORTFALL_FILL
     r += 1
 
     if remittance_savings > 0:
@@ -293,15 +331,37 @@ def generate_budget_planner_excel(payload: Dict[str, Any]) -> bytes:
         r += 1
 
     ann_sav_row = r
-    ws_budget.cell(row=r, column=1, value="Estimated Annual Savings (12 Months)").font = _BODY_FONT
-    c_as = ws_budget.cell(row=r, column=2, value=f"=B{surplus_row}*12")
+    ws_budget.cell(
+        row=r,
+        column=1,
+        value="Projected Annual Shortfall (12 Months)" if is_shortfall_xls else "Estimated Annual Savings (12 Months)",
+    ).font = _BODY_FONT
+    c_as = ws_budget.cell(
+        row=r,
+        column=2,
+        value=f"=ABS(B{surplus_row})*12" if is_shortfall_xls else f"=B{surplus_row}*12",
+    )
     c_as.number_format = _FMT_AED
+    if is_shortfall_xls:
+        c_as.fill = _SHORTFALL_FILL
+        ws_budget.cell(row=r, column=4, value=shortfall_note_xls).font = _MUTED_FONT
     r += 1
 
     five_yr_row = r
-    ws_budget.cell(row=r, column=1, value="Estimated 5-Year Savings (60 Months)").font = _BODY_FONT
-    c_5y = ws_budget.cell(row=r, column=2, value=f"=B{surplus_row}*60")
+    ws_budget.cell(
+        row=r,
+        column=1,
+        value="Projected Five-Year Shortfall (60 Months)" if is_shortfall_xls else "Estimated 5-Year Savings (60 Months)",
+    ).font = _BODY_FONT
+    c_5y = ws_budget.cell(
+        row=r,
+        column=2,
+        value=f"=ABS(B{surplus_row})*60" if is_shortfall_xls else f"=B{surplus_row}*60",
+    )
     c_5y.number_format = _FMT_AED
+    if is_shortfall_xls:
+        c_5y.fill = _SHORTFALL_FILL
+        ws_budget.cell(row=r, column=4, value="Assumes constant monthly shortfall over 60 months").font = _MUTED_FONT
     r += 1
 
     if housing_row:
@@ -351,7 +411,8 @@ def generate_budget_planner_excel(payload: Dict[str, Any]) -> bytes:
     # -------------------------------------------------------------------------
     # SHEET 3: Annual Summary (12-Month & 5-Year Linked Projections)
     # -------------------------------------------------------------------------
-    _style_hdr(ws_annual, ["Horizon", "Projected Income (AED)", "Projected Expenses (AED)", "Projected Potential Savings (AED)"])
+    proj_col_hdr = "Projected Shortfall (AED)" if is_shortfall_xls else "Projected Potential Savings (AED)"
+    _style_hdr(ws_annual, ["Horizon", "Projected Income (AED)", "Projected Expenses (AED)", proj_col_hdr, "Cash Flow Status"])
     horizons = [
         ("Monthly (1 Month)", 1),
         ("Quarterly (3 Months)", 3),
@@ -364,7 +425,18 @@ def generate_budget_planner_excel(payload: Dict[str, Any]) -> bytes:
         ws_annual.cell(row=idx, column=1, value=h_lbl).font = _BODY_FONT
         c_i = ws_annual.cell(row=idx, column=2, value=f"='Monthly Budget'!$B${tot_inc_row}*{mult}")
         c_e = ws_annual.cell(row=idx, column=3, value=f"='Monthly Budget'!$B${tot_exp_row}*{mult}")
-        c_s2 = ws_annual.cell(row=idx, column=4, value=f"=B{idx}-C{idx}")
+        c_s2 = ws_annual.cell(
+            row=idx,
+            column=4,
+            value=f"=ABS(B{idx}-C{idx})" if is_shortfall_xls else f"=B{idx}-C{idx}",
+        )
+        c_st = ws_annual.cell(
+            row=idx,
+            column=5,
+            value=f'=IF(B{idx}<C{idx},"Projected Shortfall","Projected Savings")',
+        )
+        c_st.font = _BODY_FONT
+        c_st.border = _BORDER
         for c in (c_i, c_e, c_s2):
             c.font = _TOTAL_FONT if mult in (12, 60) else _BODY_FONT
             c.number_format = _FMT_AED
@@ -472,82 +544,146 @@ def generate_budget_report_pdf(payload: Dict[str, Any]) -> bytes:
     )
     pdf.y = pdf.PAGE_H - banner_h - 18.0
 
-    # Status Banner (Surplus vs Shortfall)
+    # Status Banner (Surplus vs Shortfall — dynamic height, zero truncation)
+    is_shortfall = surplus < 0
+    shortfall_amt = abs(surplus) if is_shortfall else 0.0
+    ann_shortfall = abs(ann_sav) if is_shortfall else 0.0
+    five_yr_shortfall = abs(five_yr) if is_shortfall else 0.0
+    excess_pct = (
+        round(((tot_exp - tot_inc) / tot_inc) * 100.0, 2)
+        if (is_shortfall and tot_inc > 0)
+        else None
+    )
+    excess_phrase = (
+        f"Expenses exceed income by {_format_pct_clean(excess_pct)}."
+        if excess_pct is not None
+        else "No monthly income entered; expenses exceed recorded income."
+    )
+
+    status_line = (
+        f"Monthly Shortfall: {_fmt_money(shortfall_amt, 'AED')} - {excess_phrase} "
+        f"Projected Annual Shortfall: {_fmt_money(ann_shortfall, 'AED')} | "
+        f"Projected Five-Year Shortfall: {_fmt_money(five_yr_shortfall, 'AED')}"
+        if is_shortfall
+        else f"Potential Monthly Savings: {_fmt_money(surplus, 'AED')} ({savings_rate:.2f}% savings rate) | Annual Savings: {_fmt_money(ann_sav, 'AED')}"
+    )
+    status_lines = _wrap_to_width(status_line, pdf.CONTENT_W - 20.0, 8.6, bold=True)
+    status_h = 14.0 + len(status_lines) * 12.0
     pdf.rect(
         pdf.MARGIN_X,
-        pdf.y - 24.0,
+        pdf.y - status_h,
         pdf.CONTENT_W,
-        26.0,
+        status_h,
         fill_rgb=(0.99, 0.92, 0.92) if is_shortfall else (0.93, 0.99, 0.96),
         stroke_rgb=(0.96, 0.65, 0.65) if is_shortfall else (0.60, 0.93, 0.80),
     )
-    status_line = (
-        f"Monthly Shortfall: {_fmt_money(abs(surplus), 'AED')} — expenses currently exceed monthly income."
-        if is_shortfall
-        else f"Potential Monthly Savings: {_fmt_money(surplus, 'AED')} ({savings_rate:.2f}% savings rate) | Annual: {_fmt_money(ann_sav, 'AED')}"
-    )
-    pdf.text(
-        pdf.MARGIN_X + 10.0,
-        pdf.y - 14.0,
-        _truncate(status_line, 102),
-        size=8.8,
-        bold=True,
-        rgb=(0.68, 0.11, 0.11) if is_shortfall else (0.04, 0.37, 0.27),
-    )
-    pdf.y -= 36.0
+    sy = pdf.y - 14.0
+    for sl in status_lines:
+        pdf.text(
+            pdf.MARGIN_X + 10.0,
+            sy,
+            sl,
+            size=8.6,
+            bold=True,
+            rgb=(0.68, 0.11, 0.11) if is_shortfall else (0.04, 0.37, 0.27),
+        )
+        sy -= 12.0
+    pdf.y -= status_h + 12.0
 
-    # 4 Primary Summary KPI Cards
+    # 4 Primary Summary KPI Cards (Dynamic Uniform Height — Zero Truncation)
     kpis = [
         ("Monthly Income", _fmt_money(tot_inc, "AED"), f"Housing ratio: {housing_pct:.1f}%"),
         ("Monthly Expenses", _fmt_money(tot_exp, "AED"), f"Debt ratio: {debt_pct:.1f}%"),
-        ("Monthly Shortfall" if is_shortfall else "Potential Monthly Savings", _fmt_money(abs(surplus), "AED"), f"Savings rate: {savings_rate:.2f}%"),
-        ("5-Year Projection", _fmt_money(five_yr, "AED"), f"Annual: {_fmt_money(ann_sav, 'AED')}"),
+        (
+            "Monthly Shortfall" if is_shortfall else "Potential Monthly Savings",
+            _fmt_money(shortfall_amt if is_shortfall else surplus, "AED"),
+            excess_phrase if is_shortfall else f"Savings rate: {savings_rate:.2f}%",
+        ),
+        (
+            "Projected Five-Year Shortfall" if is_shortfall else "5-Year Projection",
+            _fmt_money(five_yr_shortfall if is_shortfall else five_yr, "AED"),
+            (
+                f"Projected annual shortfall: {_fmt_money(ann_shortfall, 'AED')}"
+                if is_shortfall
+                else f"Annual savings: {_fmt_money(ann_sav, 'AED')}"
+            ),
+        ),
     ]
     gap = 8.0
     cw = (pdf.CONTENT_W - gap * 3) / 4.0
-    ch = 54.0
-    yb = pdf.y - ch
-    for i, (lbl, val, sub) in enumerate(kpis):
+    inner_w = cw - 14.0
+    prepared = []
+    max_lbl = 1
+    max_sub = 1
+    for lbl, val, sub in kpis:
+        ll = _wrap_to_width(lbl, inner_w, 7.6, bold=True)
+        sl = _wrap_to_width(sub, inner_w, 6.9, bold=False)
+        vs = _fit_font_size(val, inner_w, preferred=10.2, minimum=7.2, bold=True)
+        max_lbl = max(max_lbl, len(ll))
+        max_sub = max(max_sub, len(sl))
+        prepared.append((ll, val, vs, sl))
+
+    ch = 10.0 + max_lbl * 9.8 + 4.0 + 17.0 + 4.0 + max_sub * 9.2 + 8.0
+    pdf.ensure_space(ch + 14.0)
+    yt = pdf.y
+    yb = yt - ch
+    for i, (ll, val, vs, sl) in enumerate(prepared):
         cx = pdf.MARGIN_X + i * (cw + gap)
         pdf.rect(cx, yb, cw, ch, fill_rgb=(0.97, 0.98, 0.995), stroke_rgb=(0.86, 0.89, 0.94))
-        pdf.text(cx + 8.0, yb + 39.0, _truncate(lbl, 24), size=7.4, bold=True, rgb=(0.39, 0.45, 0.55))
-        pdf.text(cx + 8.0, yb + 21.0, val, size=10.2, bold=True, rgb=(0.06, 0.09, 0.16))
-        pdf.text(cx + 8.0, yb + 8.0, _truncate(sub, 25), size=6.8, rgb=(0.45, 0.50, 0.58))
-    pdf.y = yb - 14.0
+        ly = yt - 14.5
+        for line in ll:
+            pdf.text(cx + 7.0, ly, line, size=7.6, bold=True, rgb=(0.35, 0.42, 0.52))
+            ly -= 9.8
+        ay = yt - 14.5 - max_lbl * 9.8 - 5.5
+        pdf.text(cx + 7.0, ay, val, size=vs, bold=True, rgb=(0.68, 0.11, 0.11) if (is_shortfall and i >= 2) else (0.06, 0.09, 0.16))
+        sub_y = ay - 13.5
+        for line in sl:
+            pdf.text(cx + 7.0, sub_y, line, size=6.9, rgb=(0.43, 0.49, 0.57))
+            sub_y -= 9.2
+    pdf.y = yb - 12.0
 
     if fx.get("code") and fx.get("code") != "AED" and fx.get("rate"):
         fx_code = fx["code"]
         fx_rate = float(fx["rate"])
-        pdf.text(
-            pdf.MARGIN_X,
-            pdf.y,
-            f"Home Currency View ({fx_code} @ 1 AED = {fx_rate:.4f} {fx_code}): Monthly {_fmt_money(surplus * fx_rate, fx_code)} | Annual {_fmt_money(ann_sav * fx_rate, fx_code)}",
-            size=8.3,
-            bold=True,
-            rgb=(0.09, 0.35, 0.65),
+        fx_txt = (
+            f"Home Currency View ({fx_code} @ 1 AED = {fx_rate:.4f} {fx_code}): "
+            + (
+                f"Monthly Shortfall {_fmt_money(shortfall_amt * fx_rate, fx_code)} | Projected Annual Shortfall {_fmt_money(ann_shortfall * fx_rate, fx_code)}"
+                if is_shortfall
+                else f"Monthly Savings {_fmt_money(surplus * fx_rate, fx_code)} | Annual Savings {_fmt_money(ann_sav * fx_rate, fx_code)}"
+            )
         )
-        pdf.y -= 14.0
+        for fl in _wrap_to_width(fx_txt, pdf.CONTENT_W, 8.2, bold=True):
+            pdf.ensure_space(13.0)
+            pdf.text(pdf.MARGIN_X, pdf.y, fl, size=8.2, bold=True, rgb=(0.09, 0.35, 0.65))
+            pdf.y -= 12.0
+        pdf.y -= 4.0
 
-    # Expense Distribution Vector Bar Chart
+    # Expense Distribution Vector Bar Chart (Wrapped Labels, Zero Truncation)
     if groups:
         pdf.section_heading("Salary & Expense Distribution", "Share of monthly income across each planning group")
         max_v = max((float(g.get("amount") or 0) for g in groups), default=1.0) or 1.0
-        bar_w_max = 185.0
+        bar_w_max = 165.0
         for g in groups:
             amt = float(g.get("amount") or 0)
             if amt <= 0:
                 continue
-            pdf.ensure_space(17.0)
+            lbl_lines = _wrap_to_width(g.get("label", ""), 132.0, 8.5, bold=True)
+            row_h = max(16.5, len(lbl_lines) * 11.0 + 5.0)
+            pdf.ensure_space(row_h + 4.0)
             pct = float(g.get("pct_of_income") or 0)
             bw = max(2.0, (amt / max_v) * bar_w_max)
             is_sav = g.get("key") == "remaining_savings"
             bar_rgb = (0.078, 0.722, 0.651) if is_sav else (0.145, 0.388, 0.922)
-            pdf.text(pdf.MARGIN_X, pdf.y, _truncate(g.get("label", ""), 24), size=8.6, bold=True)
-            pdf.rect(pdf.MARGIN_X + 135.0, pdf.y - 1.5, bar_w_max, 8.5, fill_rgb=(0.93, 0.95, 0.97))
-            pdf.rect(pdf.MARGIN_X + 135.0, pdf.y - 1.5, bw, 8.5, fill_rgb=bar_rgb)
-            pdf.right_text(pdf.MARGIN_X + 435.0, pdf.y, _fmt_money(amt, "AED"), size=8.5, bold=True)
-            pdf.right_text(pdf.MARGIN_X + pdf.CONTENT_W, pdf.y, f"{pct:.1f}%", size=8.2, rgb=(0.35, 0.42, 0.52))
-            pdf.y -= 16.0
+            ly = pdf.y
+            for line in lbl_lines:
+                pdf.text(pdf.MARGIN_X, ly, line, size=8.5, bold=True)
+                ly -= 11.0
+            pdf.rect(pdf.MARGIN_X + 138.0, pdf.y - 1.5, bar_w_max, 8.5, fill_rgb=(0.93, 0.95, 0.97))
+            pdf.rect(pdf.MARGIN_X + 138.0, pdf.y - 1.5, bw, 8.5, fill_rgb=bar_rgb)
+            pdf.right_text(pdf.MARGIN_X + 438.0, pdf.y, _fmt_money(amt, "AED"), size=8.4, bold=True)
+            pdf.right_text(pdf.MARGIN_X + pdf.CONTENT_W, pdf.y, f"{pct:.1f}%", size=8.1, rgb=(0.35, 0.42, 0.52))
+            pdf.y -= row_h
 
     # Savings Goal Summary
     if goal and float(goal.get("target_amount") or 0) > 0:
@@ -557,30 +693,32 @@ def generate_budget_report_pdf(payload: Dict[str, Any]) -> bytes:
             f"Planned Monthly Contribution: {_fmt_money(goal.get('monthly_contribution'), 'AED')}  |  Progress: {float(goal.get('progress_pct') or 0):.1f}%  |  Estimated Timeline: {goal.get('timeline_label', 'N/A')}",
         ]
         for gl in g_lines:
-            pdf.ensure_space(14.0)
-            pdf.text(pdf.MARGIN_X + 4.0, pdf.y, _truncate(gl, 102), size=8.5)
-            pdf.y -= 13.5
+            for line in _wrap_to_width(gl, pdf.CONTENT_W - 8.0, 8.4, bold=False):
+                pdf.ensure_space(13.5)
+                pdf.text(pdf.MARGIN_X + 4.0, pdf.y, line, size=8.4)
+                pdf.y -= 12.5
 
     # Selected What-If Scenarios
     if scenarios:
-        pdf.section_heading("What-If Scenarios", "Impact on monthly, annual, and 5-year potential savings")
+        pdf.section_heading("What-If Scenarios", "Impact on monthly, annual, and 5-year net cash flow")
         for sc in scenarios[:5]:
-            pdf.ensure_space(15.0)
             sc_line = (
                 f"* {sc.get('name', 'Scenario')}: New Monthly {_fmt_money(sc.get('new_monthly_savings'), 'AED')} "
                 f"(Diff: {_fmt_money(sc.get('monthly_diff'), 'AED')}/mo, {_fmt_money(sc.get('annual_diff'), 'AED')}/yr)"
             )
-            pdf.text(pdf.MARGIN_X + 4.0, pdf.y, _truncate(sc_line, 102), size=8.4)
-            pdf.y -= 14.0
+            for line in _wrap_to_width(sc_line, pdf.CONTENT_W - 8.0, 8.3, bold=False):
+                pdf.ensure_space(13.5)
+                pdf.text(pdf.MARGIN_X + 4.0, pdf.y, line, size=8.3)
+                pdf.y -= 12.5
 
     # Personalised Insights
     if insights:
         pdf.section_heading("Key Planning Insights")
         for ins in insights[:4]:
-            for ln in _wrap_text(f"* {ins.get('text', '')}", 96):
+            for ln in _wrap_to_width(f"* {ins.get('text', '')}", pdf.CONTENT_W - 12.0, 8.4, bold=False):
                 pdf.ensure_space(13.0)
-                pdf.text(pdf.MARGIN_X + 6.0, pdf.y, ln, size=8.5)
-                pdf.y -= 12.5
+                pdf.text(pdf.MARGIN_X + 6.0, pdf.y, ln, size=8.4)
+                pdf.y -= 12.2
 
     # Calculation Assumptions
     pdf.section_heading("Calculation Assumptions & Disclaimer")
@@ -590,9 +728,9 @@ def generate_budget_report_pdf(payload: Dict[str, Any]) -> bytes:
         "This planning report is for personal budgeting only and does not constitute regulated financial advice or an official credit assessment.",
     ]
     for a in assumptions:
-        for ln in _wrap_text(a, 98):
+        for ln in _wrap_to_width(a, pdf.CONTENT_W - 8.0, 7.9, bold=False):
             pdf.ensure_space(12.5)
-            pdf.text(pdf.MARGIN_X + 4.0, pdf.y, ln, size=7.8, rgb=(0.42, 0.48, 0.56))
+            pdf.text(pdf.MARGIN_X + 4.0, pdf.y, ln, size=7.9, rgb=(0.40, 0.46, 0.54))
             pdf.y -= 11.5
 
     return pdf.finalize()

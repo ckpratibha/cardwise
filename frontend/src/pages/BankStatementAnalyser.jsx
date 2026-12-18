@@ -163,6 +163,25 @@ export default function BankStatementAnalyser({
   const [passwordError, setPasswordError] = useState('');
   const [isUnlocking, setIsUnlocking] = useState(false);
 
+  // Friendly Column Mapping fallback for non-standard CSV/Excel headers
+  const [pendingMapping, setPendingMapping] = useState(null);
+  const [colMapForm, setColMapForm] = useState({
+    sheet_name: '',
+    date_col: '',
+    description_col: '',
+    amount_mode: 'separate', // 'separate' | 'single'
+    debit_col: '',
+    credit_col: '',
+    amount_col: '',
+    balance_col: '',
+    statement_type_override: '',
+  });
+  const [mappingError, setMappingError] = useState('');
+  const [isApplyingMapping, setIsApplyingMapping] = useState(false);
+
+  // Expandable "How We Calculate" transparency panel
+  const [showHowWeCalculate, setShowHowWeCalculate] = useState(false);
+
   // Analysis session state
   const [sessionId, setSessionId] = useState(null);
   const [report, setReport] = useState(null);
@@ -289,6 +308,8 @@ export default function BankStatementAnalyser({
     setReport(null);
     setSessionId(null);
     setPendingUnlockId(null);
+    setPendingMapping(null);
+    setMappingError('');
     setSelectedCategory(null);
     startProgress();
 
@@ -309,6 +330,23 @@ export default function BankStatementAnalyser({
         setPendingUnlockId(data.unlock_id);
         setPdfPassword('');
         setShowPassword(false);
+        return;
+      }
+      if (data.status === 'needs_column_mapping' && data.mapping_id) {
+        const sm = data.suggested_mapping || {};
+        const hasSeparate = sm.debit !== null && sm.debit !== undefined && sm.credit !== null && sm.credit !== undefined;
+        setPendingMapping(data);
+        setColMapForm({
+          sheet_name: data.selected_sheet || '',
+          date_col: sm.date !== null && sm.date !== undefined ? String(sm.date) : '0',
+          description_col: sm.description !== null && sm.description !== undefined ? String(sm.description) : (data.headers?.length > 1 ? '1' : '0'),
+          amount_mode: hasSeparate ? 'separate' : 'single',
+          debit_col: sm.debit !== null && sm.debit !== undefined ? String(sm.debit) : '',
+          credit_col: sm.credit !== null && sm.credit !== undefined ? String(sm.credit) : '',
+          amount_col: sm.amount !== null && sm.amount !== undefined ? String(sm.amount) : '',
+          balance_col: sm.balance !== null && sm.balance !== undefined ? String(sm.balance) : '',
+          statement_type_override: '',
+        });
         return;
       }
       applySessionReport(data);
@@ -460,8 +498,61 @@ export default function BankStatementAnalyser({
     }
   };
 
+  const handleColumnMappingSubmit = async (e) => {
+    e.preventDefault();
+    if (!pendingMapping?.mapping_id) return;
+    setMappingError('');
+    if (colMapForm.date_col === '' || colMapForm.description_col === '') {
+      setMappingError('Please choose both a Date column and a Description column.');
+      return;
+    }
+    if (colMapForm.amount_mode === 'separate' && colMapForm.debit_col === '' && colMapForm.credit_col === '') {
+      setMappingError('Please select at least one Debit or Credit column.');
+      return;
+    }
+    if (colMapForm.amount_mode === 'single' && colMapForm.amount_col === '') {
+      setMappingError('Please select your Amount column.');
+      return;
+    }
+
+    setIsApplyingMapping(true);
+    startProgress();
+    try {
+      const payload = {
+        mapping_id: pendingMapping.mapping_id,
+        sheet_name: colMapForm.sheet_name || null,
+        date_col: Number(colMapForm.date_col),
+        description_col: Number(colMapForm.description_col),
+        debit_col: colMapForm.amount_mode === 'separate' && colMapForm.debit_col !== '' ? Number(colMapForm.debit_col) : null,
+        credit_col: colMapForm.amount_mode === 'separate' && colMapForm.credit_col !== '' ? Number(colMapForm.credit_col) : null,
+        amount_col: colMapForm.amount_mode === 'single' && colMapForm.amount_col !== '' ? Number(colMapForm.amount_col) : null,
+        balance_col: colMapForm.balance_col !== '' ? Number(colMapForm.balance_col) : null,
+        statement_type_override: colMapForm.statement_type_override || null,
+      };
+      const res = await fetch('/api/tools/analyser/map-columns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMappingError(data.detail || 'Could not read transactions with those columns. Please verify your selection.');
+        return;
+      }
+      setPendingMapping(null);
+      setMappingError('');
+      applySessionReport(data);
+    } catch {
+      setMappingError('Connection error while reading your spreadsheet. Please try again.');
+    } finally {
+      stopProgress();
+      setIsApplyingMapping(false);
+    }
+  };
+
   const handleClearMyData = async () => {
-    const sid = sessionId || pendingUnlockId;
+    const sid = sessionId || pendingUnlockId || pendingMapping?.mapping_id;
     if (sid) {
       await fetch(`/api/tools/analyser/session/${encodeURIComponent(sid)}`, {
         method: 'DELETE',
@@ -471,11 +562,14 @@ export default function BankStatementAnalyser({
     setSessionId(null);
     setReport(null);
     setPendingUnlockId(null);
+    setPendingMapping(null);
+    setMappingError('');
     setPdfPassword('');
     setPasswordError('');
     setErrorMsg('');
     setSelectedCategory(null);
     setExpandedMerchant(null);
+    setShowHowWeCalculate(false);
     setShowSaveToAccount(false);
     setSaveConsent(false);
     setSavedNotice('');
@@ -685,8 +779,219 @@ export default function BankStatementAnalyser({
             </div>
           )}
 
+          {/* STATE 2B: Friendly Column Selection Screen (when CSV/Excel headers are non-standard) */}
+          {!isProcessing && !isUnlocking && !isApplyingMapping && pendingMapping && !report && (
+            <div className="max-w-3xl mx-auto bg-slate-900 border border-blue-500/40 rounded-2xl p-5 sm:p-7 shadow-2xl space-y-5">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                  <FileSpreadsheet className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-white">Confirm Your Spreadsheet Columns</h2>
+                  <p className="text-xs sm:text-sm text-slate-300 mt-1">
+                    {pendingMapping.message || 'Select which columns hold the date, merchant description, and amounts.'}
+                  </p>
+                </div>
+              </div>
+
+              {mappingError && (
+                <div role="alert" className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-200 text-xs sm:text-sm flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>{mappingError}</span>
+                </div>
+              )}
+
+              {Array.isArray(pendingMapping.sample_rows) && pendingMapping.sample_rows.length > 0 && (
+                <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/70">
+                  <table className="w-full text-left text-[11px] text-slate-300">
+                    <thead className="bg-slate-900 text-slate-400 border-b border-slate-800">
+                      <tr>
+                        {(pendingMapping.headers || []).map((h, idx) => (
+                          <th key={idx} className="px-3 py-2 font-semibold whitespace-nowrap">
+                            #{idx + 1}: {h || `Column ${idx + 1}`}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {pendingMapping.sample_rows.slice(0, 3).map((r, rIdx) => (
+                        <tr key={rIdx}>
+                          {(pendingMapping.headers || []).map((_, cIdx) => (
+                            <td key={cIdx} className="px-3 py-1.5 whitespace-nowrap max-w-[180px] truncate">
+                              {r[cIdx] || '—'}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <form onSubmit={handleColumnMappingSubmit} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {Array.isArray(pendingMapping.sheet_names) && pendingMapping.sheet_names.length > 1 && (
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">Worksheet</label>
+                      <select
+                        value={colMapForm.sheet_name}
+                        onChange={(e) => setColMapForm((f) => ({ ...f, sheet_name: e.target.value }))}
+                        className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 text-sm text-white"
+                      >
+                        {pendingMapping.sheet_names.map((sn) => (
+                          <option key={sn} value={sn}>{sn}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">Date Column *</label>
+                    <select
+                      value={colMapForm.date_col}
+                      onChange={(e) => setColMapForm((f) => ({ ...f, date_col: e.target.value }))}
+                      className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 text-sm text-white"
+                    >
+                      <option value="">Select column...</option>
+                      {(pendingMapping.headers || []).map((h, i) => (
+                        <option key={i} value={String(i)}>#{i + 1} — {h || `Column ${i + 1}`}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">Description / Merchant Column *</label>
+                    <select
+                      value={colMapForm.description_col}
+                      onChange={(e) => setColMapForm((f) => ({ ...f, description_col: e.target.value }))}
+                      className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 text-sm text-white"
+                    >
+                      <option value="">Select column...</option>
+                      {(pendingMapping.headers || []).map((h, i) => (
+                        <option key={i} value={String(i)}>#{i + 1} — {h || `Column ${i + 1}`}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2 flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setColMapForm((f) => ({ ...f, amount_mode: 'separate' }))}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                        colMapForm.amount_mode === 'separate'
+                          ? 'bg-blue-600/20 border-blue-500 text-blue-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      Separate Debit &amp; Credit Columns
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setColMapForm((f) => ({ ...f, amount_mode: 'single' }))}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                        colMapForm.amount_mode === 'single'
+                          ? 'bg-blue-600/20 border-blue-500 text-blue-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      Single Amount Column
+                    </button>
+                  </div>
+
+                  {colMapForm.amount_mode === 'separate' ? (
+                    <>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 mb-1">Debit (Spent) Column</label>
+                        <select
+                          value={colMapForm.debit_col}
+                          onChange={(e) => setColMapForm((f) => ({ ...f, debit_col: e.target.value }))}
+                          className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 text-sm text-white"
+                        >
+                          <option value="">None</option>
+                          {(pendingMapping.headers || []).map((h, i) => (
+                            <option key={i} value={String(i)}>#{i + 1} — {h || `Column ${i + 1}`}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 mb-1">Credit (Received) Column</label>
+                        <select
+                          value={colMapForm.credit_col}
+                          onChange={(e) => setColMapForm((f) => ({ ...f, credit_col: e.target.value }))}
+                          className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 text-sm text-white"
+                        >
+                          <option value="">None</option>
+                          {(pendingMapping.headers || []).map((h, i) => (
+                            <option key={i} value={String(i)}>#{i + 1} — {h || `Column ${i + 1}`}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </>
+                  ) : (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">Amount Column *</label>
+                      <select
+                        value={colMapForm.amount_col}
+                        onChange={(e) => setColMapForm((f) => ({ ...f, amount_col: e.target.value }))}
+                        className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 text-sm text-white"
+                      >
+                        <option value="">Select column...</option>
+                        {(pendingMapping.headers || []).map((h, i) => (
+                          <option key={i} value={String(i)}>#{i + 1} — {h || `Column ${i + 1}`}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">Balance Column (Optional)</label>
+                    <select
+                      value={colMapForm.balance_col}
+                      onChange={(e) => setColMapForm((f) => ({ ...f, balance_col: e.target.value }))}
+                      className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 text-sm text-white"
+                    >
+                      <option value="">None</option>
+                      {(pendingMapping.headers || []).map((h, i) => (
+                        <option key={i} value={String(i)}>#{i + 1} — {h || `Column ${i + 1}`}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">Statement Type (Optional)</label>
+                    <select
+                      value={colMapForm.statement_type_override}
+                      onChange={(e) => setColMapForm((f) => ({ ...f, statement_type_override: e.target.value }))}
+                      className="w-full min-h-[42px] bg-slate-950 border border-slate-700 rounded-xl px-3 text-sm text-white"
+                    >
+                      <option value="">Auto-detect</option>
+                      <option value="bank_account">Bank Account Statement</option>
+                      <option value="credit_card">Credit Card Statement</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                  <button
+                    type="submit"
+                    className="flex-1 min-h-[46px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold shadow-lg transition"
+                  >
+                    Analyse With Selected Columns
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearMyData}
+                    className="min-h-[46px] px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-semibold"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
           {/* STATE 3: Upload Box */}
-          {!isProcessing && !isUnlocking && !pendingUnlockId && !report && (
+          {!isProcessing && !isUnlocking && !isApplyingMapping && !pendingUnlockId && !pendingMapping && !report && (
             <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 sm:p-8 shadow-2xl space-y-5">
               <div
                 onDragOver={(e) => {
@@ -929,13 +1234,107 @@ export default function BankStatementAnalyser({
                 })}
               </div>
 
+              {/* Expandable "How We Calculate" Transparent Reconciliation Panel */}
+              {report.calculation_breakdown && (
+                <div className="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden shadow-lg">
+                  <button
+                    type="button"
+                    onClick={() => setShowHowWeCalculate((v) => !v)}
+                    aria-expanded={showHowWeCalculate}
+                    className="w-full px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-800/40 transition"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <HelpCircle className="w-4 h-4 text-blue-400 shrink-0" />
+                      <div className="min-w-0">
+                        <span className="text-xs sm:text-sm font-bold text-white block">
+                          How We Calculate These Totals
+                        </span>
+                        <span className="text-[11px] text-slate-400 block truncate sm:whitespace-normal">
+                          {report.calculation_breakdown.formula_summary}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 shrink-0">
+                      <span>{showHowWeCalculate ? 'Hide Breakdown' : 'Show Formula'}</span>
+                      {showHowWeCalculate ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </span>
+                  </button>
+
+                  {showHowWeCalculate && (
+                    <div className="px-5 pb-5 pt-2 border-t border-slate-800/80 space-y-3">
+                      <div className="divide-y divide-slate-800/70 rounded-xl border border-slate-800 bg-slate-950/60">
+                        {(report.calculation_breakdown.lines || []).map((ln) => {
+                          const opBadge =
+                            ln.operator === '+'
+                              ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                              : ln.operator === '-'
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              : ln.operator === '='
+                              ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/40'
+                              : 'bg-slate-800 text-slate-400 border-slate-700';
+                          const opText =
+                            ln.operator === 'excluded'
+                              ? 'Excluded'
+                              : ln.operator === 'separate'
+                              ? 'Separate'
+                              : ln.operator === 'summary'
+                              ? 'Net'
+                              : ln.operator;
+                          return (
+                            <div
+                              key={ln.key}
+                              className={`px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 ${
+                                ln.highlight ? 'bg-blue-950/30' : ''
+                              }`}
+                            >
+                              <div className="flex items-start gap-2.5 min-w-0">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase shrink-0 mt-0.5 ${opBadge}`}
+                                >
+                                  {opText}
+                                </span>
+                                <div className="min-w-0">
+                                  <span className={`text-xs block ${ln.highlight ? 'font-bold text-white' : 'font-semibold text-slate-200'}`}>
+                                    {ln.label}
+                                  </span>
+                                  <span className="text-[11px] text-slate-400 block">{ln.note}</span>
+                                </div>
+                              </div>
+                              <span
+                                className={`text-xs sm:text-sm font-mono tabular-nums whitespace-nowrap shrink-0 ${
+                                  ln.highlight ? 'font-extrabold text-white' : 'font-semibold text-slate-200'
+                                }`}
+                              >
+                                {ln.operator === '-' && Number(ln.amount) > 0 ? '− ' : ''}
+                                {formatMoney(ln.amount, currency)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        {report.calculation_breakdown.category_chart_basis_label}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* SECTION: Where Your Money Went (Horizontal Bars + Optional Donut Chart + Temporary Category Edits) */}
               <div className="bg-slate-900/95 border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xl space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h2 className="text-lg sm:text-xl font-bold text-white">Where Your Money Went</h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Click any category to inspect transactions or make a temporary category fix.
+                      Categorised spend total:{' '}
+                      <span className="font-mono font-semibold text-slate-200">
+                        {formatMoney(
+                          report.calculation_breakdown?.category_chart_denominator ??
+                            report.detailed_totals?.category_reconciled_total,
+                          currency
+                        )}
+                      </span>{' '}
+                      (percentages are shares of this categorised spend). Click any category to inspect or re-categorise.
                     </p>
                   </div>
                   <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-1 self-start">

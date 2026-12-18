@@ -17,6 +17,7 @@ import { formatAed } from '../utils/dateRange';
 
 export default function Navbar({
   cards = [],
+  cardsLoaded = true,
   selectedCardId,
   setSelectedCardId,
   onOpenImport,
@@ -105,7 +106,9 @@ export default function Navbar({
             onChange={(e) => setSelectedCardId(e.target.value ? Number(e.target.value) : null)}
             className="appearance-none bg-slate-800 border border-slate-700 hover:border-slate-600 rounded-xl px-4 py-2 pr-9 text-xs font-semibold text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition shadow-sm max-w-[200px]"
           >
-            <option value="">All Cards ({cards.length})</option>
+            <option value="">
+              {cardsLoaded ? `All Cards (${cards.length})` : 'Loading cards...'}
+            </option>
             {cards.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.bank} - {c.name} (*{c.last4})
