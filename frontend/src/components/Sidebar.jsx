@@ -39,17 +39,20 @@ export default function Sidebar({
       badgeUrgent: pendingCount > 0,
     },
     { id: 'transactions', label: 'Transactions', icon: Receipt },
-    { id: 'finance', label: 'Finance & Charges', icon: Landmark },
+    { id: 'finance', label: 'Balances & Bank Charges', icon: Landmark },
     { id: 'insights', label: 'Savings & Insights', icon: Sparkles },
     { id: 'cashback', label: 'Cashback Optimiser', icon: Award, badge: 'Pro' },
     { id: 'analytics', label: 'Analytics & Trends', icon: PieChart },
-    { id: 'rules', label: 'Rules & Budgets', icon: Sliders },
+    { id: 'rules', label: 'Budgets & Reminders', icon: Sliders },
+    ...(user?.is_admin
+      ? [{ id: 'admin_rewards', label: 'Reward Rules Admin', icon: ShieldCheck, badge: 'Admin' }]
+      : []),
   ];
 
   const initial = (user?.full_name || user?.email || 'U').charAt(0).toUpperCase();
 
   const sidebarContent = (
-    <aside className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col justify-between shrink-0 h-full overflow-y-auto">
+    <aside className="w-64 max-w-[85vw] bg-slate-900 border-r border-slate-800 flex flex-col justify-between shrink-0 h-full overflow-y-auto">
       <div>
         {/* App Logo */}
         <div className="h-16 flex items-center justify-between px-5 gap-3 border-b border-slate-800">
@@ -88,7 +91,7 @@ export default function Sidebar({
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
                   isActive
                     ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
@@ -205,7 +208,12 @@ export default function Sidebar({
     <>
       <div className="hidden lg:flex h-full shrink-0">{sidebarContent}</div>
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile navigation drawer"
+        >
           <div
             className="fixed inset-0 bg-black/70 backdrop-blur-xs"
             onClick={onCloseMobile}

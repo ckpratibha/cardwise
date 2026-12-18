@@ -25,8 +25,10 @@ import {
   Building2,
   HelpCircle,
   MessageSquare,
+  FileSpreadsheet,
 } from 'lucide-react';
 import LegalModal from '../components/LegalModal';
+import { FREE_TOOLS } from '../data/freeTools';
 import { trackConversionEvent } from '../utils/analytics';
 
 const UAE_BANKS = [
@@ -242,10 +244,12 @@ const NAV_LINKS = [
   { href: '#faq', label: 'FAQ' },
 ];
 
-export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo }) {
+export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo, onOpenFreeTool }) {
   const [billingInterval, setBillingInterval] = useState('yearly'); // 'monthly' | 'yearly'
   const [legalTab, setLegalTab] = useState(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [freeToolsOpen, setFreeToolsOpen] = useState(false);
+  const freeToolsRef = useRef(null);
   const [openFaqId, setOpenFaqId] = useState('banks');
   const [supportModalTab, setSupportModalTab] = useState(null); // 'help' | 'contact' | null
   const pricingSectionRef = useRef(null);
@@ -269,6 +273,26 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo }) {
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    const onOutside = (e) => {
+      if (freeToolsRef.current && !freeToolsRef.current.contains(e.target)) {
+        setFreeToolsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, []);
+
+  const handleOpenTool = (path = '/bank-statement-to-excel') => {
+    setFreeToolsOpen(false);
+    setMobileMenuOpen(false);
+    if (onOpenFreeTool) {
+      onOpenFreeTool(path);
+    } else if (typeof window !== 'undefined') {
+      window.location.href = path;
+    }
+  };
 
   const handleStartFree = (source, planInterval = null) => {
     setMobileMenuOpen(false);
@@ -324,6 +348,46 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo }) {
                 {link.label}
               </a>
             ))}
+            {/* Reusable Free Tools Dropdown */}
+            <div className="relative" ref={freeToolsRef}>
+              <button
+                type="button"
+                onClick={() => setFreeToolsOpen((v) => !v)}
+                aria-expanded={freeToolsOpen}
+                className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 transition whitespace-nowrap py-2 font-semibold"
+              >
+                <span>Free Tools</span>
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${freeToolsOpen ? 'rotate-180' : ''}`} />
+              </button>
+              {freeToolsOpen && (
+                <div className="absolute right-0 top-full mt-2 w-80 rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl p-2 z-50">
+                  {FREE_TOOLS.map((tool) => (
+                    <a
+                      key={tool.id}
+                      href={tool.path}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleOpenTool(tool.path);
+                      }}
+                      className="flex items-start gap-3 p-3 rounded-xl hover:bg-slate-800/80 transition"
+                    >
+                      <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
+                        <FileSpreadsheet className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 text-left">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-white">{tool.name}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-bold">
+                            {tool.badge}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{tool.description}</p>
+                      </div>
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => handleOpenDemo('landing_nav')}
@@ -381,6 +445,20 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo }) {
                   className="min-h-[44px] px-3 rounded-xl flex items-center text-sm font-semibold text-slate-200 hover:bg-slate-800/80 hover:text-white transition whitespace-nowrap"
                 >
                   {link.label}
+                </a>
+              ))}
+              {FREE_TOOLS.map((tool) => (
+                <a
+                  key={tool.id}
+                  href={tool.path}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleOpenTool(tool.path);
+                  }}
+                  className="min-h-[44px] px-3 rounded-xl flex items-center gap-2 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/10 transition text-left whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                  <span>Free Tools: {tool.name}</span>
                 </a>
               ))}
               <button
@@ -1052,6 +1130,20 @@ export default function LandingPage({ onSignIn, onGetStarted, onExploreDemo }) {
                     Explore Live Demo
                   </button>
                 </li>
+                {FREE_TOOLS.map((tool) => (
+                  <li key={tool.id}>
+                    <a
+                      href={tool.path}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleOpenTool(tool.path);
+                      }}
+                      className="text-emerald-400 hover:text-emerald-300 transition inline-block py-0.5 font-medium"
+                    >
+                      Free {tool.name}
+                    </a>
+                  </li>
+                ))}
               </ul>
             </div>
 

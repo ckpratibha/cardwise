@@ -6,6 +6,26 @@
     <priority>1.0</priority>
   </url>
   <url>
+    <loc>https://cardwise-production-b72411c3.up.railway.app/free-tools</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://cardwise-production-b72411c3.up.railway.app/uae-salary-savings-calculator</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://cardwise-production-b72411c3.up.railway.app/bank-statement-to-excel</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://cardwise-production-b72411c3.up.railway.app/bank-statement-analyser</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
     <loc>https://cardwise-production-b72411c3.up.railway.app/demo</loc>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>

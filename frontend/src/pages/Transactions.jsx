@@ -1,653 +1,1263 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Search,
-  Filter,
+  SlidersHorizontal,
   Download,
-  Trash2,
-  Edit,
-  Tag,
+  MoreVertical,
+  Sparkles,
   CheckSquare,
   Square,
-  Sparkles,
-  ArrowUpDown,
-  Check,
   X,
-  CreditCard as CardIcon,
-  CalendarClock,
   Plus,
+  RotateCcw,
+  ChevronLeft,
+  ChevronRight,
+  Store,
+  Split,
+  EyeOff,
+  Trash2,
+  Flag,
+  Edit2,
+  CalendarClock,
+  Tag,
+  AlertTriangle,
 } from 'lucide-react';
 import { api } from '../services/api';
 import CategoryBadge from '../components/CategoryBadge';
 import DoubleConfirmModal from '../components/DoubleConfirmModal';
 import AddCategoryModal from '../components/AddCategoryModal';
-import { isInstallmentTransaction, extractInstallmentProgress } from '../utils/installments';
+import CategorizationReviewModal from '../components/CategorizationReviewModal';
+import TransactionDetailDrawer from '../components/TransactionDetailDrawer';
+import MerchantHistoryModal from '../components/MerchantHistoryModal';
+import { formatAed } from '../utils/dateRange';
+
+const DATE_PRESETS = [
+  { id: 'this_month', label: 'This Month' },
+  { id: 'last_month', label: 'Last Month' },
+  { id: 'last_3_months', label: 'Last 3 Months' },
+  { id: 'last_6_months', label: 'Last 6 Months' },
+  { id: 'this_year', label: 'This Year' },
+  { id: 'all_time', label: 'All Time' },
+  { id: 'custom', label: 'Custom Range' },
+];
+
+const QUICK_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'purchases', label: 'Purchases' },
+  { id: 'instalments', label: 'Instalments' },
+  { id: 'card_payments', label: 'Card Payments' },
+  { id: 'merchant_refunds', label: 'Merchant Refunds' },
+  { id: 'bank_fees', label: 'Bank Fees' },
+  { id: 'needs_review', label: 'Needs Review' },
+];
+
+function formatReadableDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(`${String(iso).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
 
 export default function Transactions({
   cards = [],
   categories = [],
   selectedCardId,
-  setSelectedCardId,
+  initialFilter = null,
+  onClearInitialFilter,
+  hideAmounts = false,
+  onOpenAccountDataManagement,
   onDataChanged,
 }) {
-  const [transactions, setTransactions] = useState([]);
+  // Date & filter state
+  const [preset, setPreset] = useState('all_time');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [quickFilter, setQuickFilter] = useState('all');
+  const [searchInput, setSearchInput] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [bankFilter, setBankFilter] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [merchantFilter, setMerchantFilter] = useState('');
+  const [minAmount, setMinAmount] = useState('');
+  const [maxAmount, setMaxAmount] = useState('');
+  const [attributeFilter, setAttributeFilter] = useState('');
+  const [onlyUncategorised, setOnlyUncategorised] = useState(false);
+  const [onlyPossibleDuplicates, setOnlyPossibleDuplicates] = useState(false);
+  const [sortBy, setSortBy] = useState('date_desc');
+  const [page, setPage] = useState(1);
+
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [drilldownLabel, setDrilldownLabel] = useState('');
+
+  // Ledger API payload
+  const [ledger, setLedger] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [selectedCategoryId, setSelectedCategoryId] = useState('');
-  const [transactionType, setTransactionType] = useState('');
-  const [selectedTxIds, setSelectedTxIds] = useState(new Set());
-  const [bulkCategoryId, setBulkCategoryId] = useState('');
+  const [error, setError] = useState('');
+
+  // Selection & bulk recategorisation + undo toast
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(new Set());
+  const [bulkCatId, setBulkCatId] = useState('');
   const [bulkCreateRule, setBulkCreateRule] = useState(true);
+  const [undoBanner, setUndoBanner] = useState(null); // { message, batchId }
 
-  // Editing state for individual row category
-  const [editingTxId, setEditingTxId] = useState(null);
-  const [editCatId, setEditCatId] = useState('');
-  const [editCreateRule, setEditCreateRule] = useState(true);
-
-  // Quick Add Custom Category Modal ('row' | 'bulk' | 'header' | null)
-  const [addCatTarget, setAddCatTarget] = useState(null);
-
-  // Double-confirmation modal state for destructive deletions
-  const [deleteModal, setDeleteModal] = useState({
-    isOpen: false,
-    mode: null, // 'single' | 'selected' | 'all'
-    tx: null,
-  });
+  // Row menus, detail drawer, merchant history, smart review modal, delete modal
+  const [openMenuTxId, setOpenMenuTxId] = useState(null);
+  const [detailState, setDetailState] = useState({ txId: null, mode: 'details' });
+  const [merchantModalPattern, setMerchantModalPattern] = useState(null);
+  const [showReviewModal, setShowReviewModal] = useState(false);
+  const [showAddCategoryModal, setShowAddCategoryModal] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  const activeCard = cards.find((c) => Number(c.id) === Number(selectedCardId));
+  // Preserve scroll position when returning from mobile transaction details
+  const savedScrollTopRef = useRef(0);
+
+  // Apply drilldown filter from Dashboard / Analytics / Finance
+  useEffect(() => {
+    if (!initialFilter) return;
+    if (initialFilter.categoryId) setCategoryId(String(initialFilter.categoryId));
+    if (initialFilter.startDate || initialFilter.endDate) {
+      setPreset('custom');
+      setStartDate(initialFilter.startDate || '');
+      setEndDate(initialFilter.endDate || '');
+    }
+    if (initialFilter.search) {
+      setSearchInput(initialFilter.search);
+      setAppliedSearch(initialFilter.search);
+    }
+    if (initialFilter.transactionType === 'credit') {
+      setQuickFilter('card_payments');
+    }
+    setDrilldownLabel(initialFilter.label || '');
+    setPage(1);
+  }, [initialFilter]);
+
+  const buildQueryParams = useCallback(
+    (overrides = {}) => ({
+      preset: overrides.preset ?? preset,
+      start_date: (overrides.preset ?? preset) === 'custom' ? (overrides.startDate ?? startDate) : '',
+      end_date: (overrides.preset ?? preset) === 'custom' ? (overrides.endDate ?? endDate) : '',
+      card_id: selectedCardId || '',
+      bank: bankFilter || '',
+      category_id: categoryId || '',
+      quick_filter: quickFilter || 'all',
+      search: appliedSearch || '',
+      merchant: merchantFilter || '',
+      min_amount: minAmount || '',
+      max_amount: maxAmount || '',
+      only_uncategorised: onlyUncategorised ? 'true' : '',
+      only_possible_duplicates: onlyPossibleDuplicates ? 'true' : '',
+      spending_attribute: attributeFilter || '',
+      sort_by: sortBy,
+      page: overrides.page ?? page,
+      page_size: 50,
+    }),
+    [
+      preset,
+      startDate,
+      endDate,
+      selectedCardId,
+      bankFilter,
+      categoryId,
+      quickFilter,
+      appliedSearch,
+      merchantFilter,
+      minAmount,
+      maxAmount,
+      onlyUncategorised,
+      onlyPossibleDuplicates,
+      attributeFilter,
+      sortBy,
+      page,
+    ]
+  );
+
+  const loadLedger = useCallback(
+    async (overrides = {}) => {
+      setIsLoading(true);
+      setError('');
+      try {
+        const data = await api.getTransactionsLedger(buildQueryParams(overrides));
+        setLedger(data);
+      } catch (err) {
+        setError(err.message || 'Could not load transactions.');
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [buildQueryParams]
+  );
 
   useEffect(() => {
-    loadTransactions();
-  }, [selectedCardId, selectedCategoryId, transactionType]);
-
-  const loadTransactions = async () => {
-    setIsLoading(true);
-    try {
-      const data = await api.getTransactions({
-        card_id: selectedCardId || '',
-        category_id: selectedCategoryId || '',
-        transaction_type: transactionType || '',
-        search: search || '',
-        limit: 1000,
-      });
-      setTransactions(data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+    loadLedger();
+  }, [loadLedger]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    loadTransactions();
+    setPage(1);
+    setAppliedSearch(searchInput.trim());
   };
 
-  const handleToggleSelectAll = () => {
-    if (selectedTxIds.size === transactions.length) {
-      setSelectedTxIds(new Set());
-    } else {
-      setSelectedTxIds(new Set(transactions.map((t) => t.id)));
+  const resetAllFilters = () => {
+    setPreset('all_time');
+    setStartDate('');
+    setEndDate('');
+    setQuickFilter('all');
+    setSearchInput('');
+    setAppliedSearch('');
+    setBankFilter('');
+    setCategoryId('');
+    setMerchantFilter('');
+    setMinAmount('');
+    setMaxAmount('');
+    setAttributeFilter('');
+    setOnlyUncategorised(false);
+    setOnlyPossibleDuplicates(false);
+    setSortBy('date_desc');
+    setDrilldownLabel('');
+    setPage(1);
+    if (onClearInitialFilter) onClearInitialFilter();
+  };
+
+  const openDetail = (txId, mode = 'details') => {
+    const mainEl = document.querySelector('main');
+    savedScrollTopRef.current = mainEl ? mainEl.scrollTop : window.scrollY;
+    setOpenMenuTxId(null);
+    setDetailState({ txId, mode });
+  };
+
+  const closeDetail = () => {
+    setDetailState({ txId: null, mode: 'details' });
+    requestAnimationFrame(() => {
+      const mainEl = document.querySelector('main');
+      if (mainEl) mainEl.scrollTop = savedScrollTopRef.current;
+      else window.scrollTo(0, savedScrollTopRef.current);
+    });
+  };
+
+  const handleQuickAction = async (tx, action) => {
+    setOpenMenuTxId(null);
+    if (action === 'details') return openDetail(tx.id, 'details');
+    if (action === 'split') return openDetail(tx.id, 'split');
+    if (action === 'merchant') return setMerchantModalPattern(tx.merchant_pattern);
+    if (action === 'delete') return setDeleteTarget(tx);
+
+    try {
+      if (action === 'one_time') {
+        await api.updateTransaction(tx.id, {
+          spending_attribute: tx.spending_attribute === 'one_time' ? 'regular' : 'one_time',
+        });
+      } else if (action === 'exclude') {
+        await api.updateTransaction(tx.id, {
+          exclude_from_analysis: !tx.exclude_from_analysis,
+        });
+      } else if (action === 'report_dup') {
+        await api.updateTransaction(tx.id, {
+          exclude_from_analysis: true,
+          notes: tx.notes ? `${tx.notes} | Flagged as possible duplicate` : 'Flagged as possible duplicate',
+        });
+      }
+      await loadLedger();
+      if (onDataChanged) onDataChanged();
+    } catch (err) {
+      setError(err.message || 'Could not update transaction.');
     }
-  };
-
-  const handleToggleSelectOne = (id) => {
-    const next = new Set(selectedTxIds);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelectedTxIds(next);
   };
 
   const handleBulkRecategorize = async () => {
-    if (!bulkCategoryId || selectedTxIds.size === 0) return;
+    if (!bulkCatId || selectedIds.size === 0) return;
     try {
-      await api.bulkUpdateTransactions({
-        transaction_ids: Array.from(selectedTxIds),
-        category_id: Number(bulkCategoryId),
+      const res = await api.bulkUpdateTransactions({
+        transaction_ids: Array.from(selectedIds),
+        category_id: Number(bulkCatId),
         create_rule: bulkCreateRule,
       });
-      setSelectedTxIds(new Set());
-      setBulkCategoryId('');
-      loadTransactions();
-    } catch (err) {
-      alert(err.message || 'Bulk recategorize failed');
-    }
-  };
-
-  const handleSaveRowCategory = async (txId) => {
-    if (!editCatId) {
-      setEditingTxId(null);
-      return;
-    }
-    try {
-      await api.updateTransaction(txId, {
-        category_id: Number(editCatId),
-        create_rule: editCreateRule,
-      });
-      setEditingTxId(null);
-      loadTransactions();
-    } catch (err) {
-      alert(err.message || 'Failed to update transaction category');
-    }
-  };
-
-  const requestDeleteSingle = (tx) => {
-    setDeleteModal({ isOpen: true, mode: 'single', tx });
-  };
-
-  const requestDeleteSelected = () => {
-    if (selectedTxIds.size === 0) return;
-    setDeleteModal({ isOpen: true, mode: 'selected', tx: null });
-  };
-
-  const requestDeleteAll = () => {
-    if (transactions.length === 0) return;
-    setDeleteModal({ isOpen: true, mode: 'all', tx: null });
-  };
-
-  const executeConfirmedDelete = async () => {
-    setIsDeleting(true);
-    try {
-      if (deleteModal.mode === 'single' && deleteModal.tx) {
-        await api.deleteTransaction(deleteModal.tx.id);
-        setSelectedTxIds((prev) => {
-          const next = new Set(prev);
-          next.delete(deleteModal.tx.id);
-          return next;
+      setSelectedIds(new Set());
+      setSelectMode(false);
+      setBulkCatId('');
+      if (res.batch_id) {
+        setUndoBanner({
+          message: `Updated ${res.updated_count} ${res.updated_count === 1 ? 'transaction' : 'transactions'}.`,
+          batchId: res.batch_id,
         });
-      } else if (deleteModal.mode === 'selected') {
-        await api.bulkDeleteTransactions(Array.from(selectedTxIds));
-        setSelectedTxIds(new Set());
-      } else if (deleteModal.mode === 'all') {
-        await api.clearAllTransactions(selectedCardId || null);
-        setSelectedTxIds(new Set());
       }
-      setDeleteModal({ isOpen: false, mode: null, tx: null });
-      await loadTransactions();
+      await loadLedger();
       if (onDataChanged) onDataChanged();
     } catch (err) {
-      alert(err.message || 'Failed to delete transactions');
+      setError(err.message || 'Could not update selected transactions.');
+    }
+  };
+
+  const handleUndoBatch = async () => {
+    if (!undoBanner?.batchId) return;
+    try {
+      await api.undoAuditBatch(undoBanner.batchId);
+      setUndoBanner(null);
+      await loadLedger();
+      if (onDataChanged) onDataChanged();
+    } catch (err) {
+      setError(err.message || 'Could not undo last bulk update.');
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      await api.deleteTransaction(deleteTarget.id);
+      setDeleteTarget(null);
+      if (detailState.txId === deleteTarget.id) closeDetail();
+      await loadLedger();
+      if (onDataChanged) onDataChanged();
+    } catch (err) {
+      setError(err.message || 'Could not delete transaction.');
     } finally {
       setIsDeleting(false);
     }
   };
 
-  const getDeleteModalCopy = () => {
-    if (deleteModal.mode === 'single' && deleteModal.tx) {
-      return {
-        title: 'Delete Transaction?',
-        description: `You are about to delete "${deleteModal.tx.description}" (AED ${Number(deleteModal.tx.amount).toFixed(2)} on ${deleteModal.tx.date}).`,
-        finalWarning: `Confirm permanent deletion of "${deleteModal.tx.description}" (AED ${Number(deleteModal.tx.amount).toFixed(2)}). This cannot be undone.`,
-        confirmLabel: 'Yes, Delete Transaction',
-      };
-    }
-    if (deleteModal.mode === 'selected') {
-      return {
-        title: `Delete ${selectedTxIds.size} Selected Transactions?`,
-        description: `You are about to permanently remove ${selectedTxIds.size} selected transactions from your ledger.`,
-        finalWarning: `All ${selectedTxIds.size} selected transactions will be permanently erased and balances will be recalculated.`,
-        confirmLabel: `Yes, Delete ${selectedTxIds.size} Transactions`,
-      };
-    }
-    const scopeText = activeCard
-      ? `${activeCard.bank} - ${activeCard.name} (*${activeCard.last4})`
-      : 'ALL credit cards';
-    return {
-      title: activeCard ? `Delete All Transactions for ${activeCard.name}?` : 'Delete ALL Transactions?',
-      description: `You are about to delete the entire transaction history and statement import records for ${scopeText}. Use this if statements were imported wrongly and you want a clean slate.`,
-      finalWarning: `This will permanently erase ALL transactions and statement imports for ${scopeText}. This action cannot be undone.`,
-      confirmLabel: 'Yes, Permanently Delete All',
-    };
-  };
-
   const handleExportCsv = () => {
-    const params = {};
-    if (selectedCardId) params.card_id = selectedCardId;
-    if (selectedCategoryId) params.category_id = selectedCategoryId;
-    window.location.href = api.exportCsvUrl(params);
+    const params = buildQueryParams();
+    delete params.page;
+    delete params.page_size;
+    delete params.sort_by;
+    const cleaned = {};
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== '' && v !== null && v !== undefined) cleaned[k] = v;
+    });
+    window.location.href = api.exportCsvUrl(cleaned);
   };
 
-  const isInst = (tx) =>
-    isInstallmentTransaction(tx.description) ||
-    String(tx.category_name || '').toLowerCase() === 'installments';
-  const installmentTransactions = transactions.filter(isInst);
-  const regularTransactions = transactions.filter((tx) => !isInst(tx));
-  const totalInstallmentAmount = installmentTransactions.reduce(
-    (sum, tx) => sum + (Number(tx.amount) || 0),
-    0
+  const toggleSelect = (id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const txs = ledger?.transactions || [];
+  const summary = ledger?.summary || {};
+  const period = ledger?.period || {};
+  const quickCounts = ledger?.quick_counts || {};
+  const pagination = ledger?.pagination || { page: 1, total_pages: 1, total_count: 0 };
+  const parsedChips = ledger?.search?.parsed_chips || [];
+  const availableBanks = ledger?.available_banks || [];
+  const latestAvail = period.latest_available_month;
+
+  // Group mobile transactions cleanly by date
+  const mobileGroups = [];
+  const groupMap = new Map();
+  txs.forEach((tx) => {
+    if (!groupMap.has(tx.date)) {
+      const grp = { date: tx.date, items: [] };
+      groupMap.set(tx.date, grp);
+      mobileGroups.push(grp);
+    }
+    groupMap.get(tx.date).items.push(tx);
+  });
+
+  const hasActiveFilters = Boolean(
+    preset !== 'all_time' ||
+      quickFilter !== 'all' ||
+      appliedSearch ||
+      bankFilter ||
+      categoryId ||
+      merchantFilter ||
+      minAmount ||
+      maxAmount ||
+      attributeFilter ||
+      onlyUncategorised ||
+      onlyPossibleDuplicates
   );
 
-  const renderTransactionRow = (tx, isInstallment = false) => {
-    const isSelected = selectedTxIds.has(tx.id);
-    const isEditing = editingTxId === tx.id;
-    const progress = isInstallment ? extractInstallmentProgress(tx.description) : null;
-
-    return (
-      <tr
-        key={tx.id}
-        className={`group transition ${
-          isSelected
-            ? 'bg-blue-900/15'
-            : isInstallment
-            ? 'hover:bg-purple-900/20'
-            : 'hover:bg-slate-800/40'
-        }`}
-      >
-        <td className="px-4 py-3">
-          <button
-            onClick={() => handleToggleSelectOne(tx.id)}
-            className="text-slate-400 hover:text-white"
-          >
-            {isSelected ? (
-              <CheckSquare className="w-4 h-4 text-blue-400" />
-            ) : (
-              <Square className="w-4 h-4" />
-            )}
-          </button>
-        </td>
-        <td className="px-4 py-3 text-slate-400 font-mono whitespace-nowrap">
-          {tx.date}
-        </td>
-        <td className="px-4 py-3 whitespace-nowrap text-slate-300 font-medium">
-          {tx.card_name} <span className="text-slate-500 font-mono">(*{tx.card_last4})</span>
-        </td>
-        <td className="px-4 py-3 text-white font-medium max-w-sm">
-          <div className="flex items-center gap-2">
-            <span className="truncate">{tx.description}</span>
-            {progress && (
-              <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono">
-                EMI {progress.label}
-              </span>
-            )}
-          </div>
-          {tx.notes && (
-            <span className="block text-[10px] text-slate-500 truncate font-mono">
-              {tx.notes}
-            </span>
-          )}
-        </td>
-        <td className="px-4 py-3 whitespace-nowrap">
-          {isEditing ? (
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={editCatId}
-                  onChange={(e) => {
-                    if (e.target.value === '__new__') {
-                      setAddCatTarget('row');
-                    } else {
-                      setEditCatId(e.target.value);
-                    }
-                  }}
-                  className="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
-                >
-                  <option value="">Select category</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                  <option value="__new__">+ Create New Category...</option>
-                </select>
-                <button
-                  onClick={() => handleSaveRowCategory(tx.id)}
-                  className="p-1 rounded bg-blue-600 hover:bg-blue-500 text-white"
-                  title="Save"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => setEditingTxId(null)}
-                  className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400"
-                  title="Cancel"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={editCreateRule}
-                  onChange={(e) => setEditCreateRule(e.target.checked)}
-                  className="rounded bg-slate-800 border-slate-700 text-blue-600 focus:ring-0"
-                />
-                <span>Remember merchant</span>
-              </label>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              <CategoryBadge
-                name={tx.category_name}
-                color={tx.category_color}
-                icon={tx.category_icon}
-              />
-              <button
-                onClick={() => {
-                  setEditingTxId(tx.id);
-                  setEditCatId(tx.category_id || '');
-                }}
-                className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-slate-300 p-1"
-                title="Recategorize"
-              >
-                <Edit className="w-3 h-3" />
-              </button>
-            </div>
-          )}
-        </td>
-        <td
-          className={`px-4 py-3 text-right font-mono font-bold whitespace-nowrap ${
-            tx.transaction_type === 'credit'
-              ? 'text-emerald-400'
-              : isInstallment
-              ? 'text-purple-300'
-              : 'text-white'
-          }`}
-        >
-          {tx.transaction_type === 'credit' ? '-' : '+'}AED {tx.amount.toFixed(2)}
-        </td>
-        <td className="px-4 py-3 text-right whitespace-nowrap">
-          <button
-            onClick={() => requestDeleteSingle(tx)}
-            className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-red-500/10 transition"
-            title="Delete transaction"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </td>
-      </tr>
-    );
-  };
-
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-5 max-w-7xl mx-auto">
+      {/* Header (No duplicated card selector — Navbar owns the global card picker) */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-white tracking-tight">Transactions Ledger</h1>
-          <p className="text-slate-400 text-sm mt-1">
-            Search, filter, and recategorize transactions across all your imported statements.
+          <h1 className="text-[26px] sm:text-[28px] font-bold text-white tracking-tight">
+            Transactions
+          </h1>
+          <p className="text-[14px] text-slate-400 mt-0.5">
+            {period.label || 'All Time'}
+            {period.actual_data_start && period.actual_data_end
+              ? ` · ${formatReadableDate(period.actual_data_start)} – ${formatReadableDate(period.actual_data_end)}`
+              : ''}
+            {` · ${summary.transaction_count ?? 0} ${(summary.transaction_count ?? 0) === 1 ? 'transaction' : 'transactions'}`}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setAddCatTarget('header')}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition"
-          >
-            <Plus className="w-3.5 h-3.5 text-blue-400" />
-            <span>New Category</span>
-          </button>
-          {transactions.length > 0 && (
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(quickCounts.needs_review || 0) > 0 && (
             <button
-              onClick={requestDeleteAll}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 hover:text-red-300 text-xs font-semibold transition active:scale-95"
-              title="Delete entire imported transaction list (requires double confirmation)"
+              type="button"
+              onClick={() => setShowReviewModal(true)}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-[13px] font-semibold transition"
             >
-              <Trash2 className="w-4 h-4" />
-              <span>
-                {activeCard ? `Delete All (${activeCard.name})` : 'Delete All Transactions'}
-              </span>
+              <Sparkles className="w-4 h-4 text-amber-400" />
+              <span>Needs Review ({quickCounts.needs_review})</span>
             </button>
           )}
           <button
-            onClick={handleExportCsv}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition active:scale-95"
+            type="button"
+            onClick={() => setShowAddCategoryModal(true)}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[13px] font-semibold transition"
           >
-            <Download className="w-4 h-4 text-blue-400" />
-            <span>Export to CSV</span>
+            <Plus className="w-4 h-4 text-blue-400" />
+            <span>New Category</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[13px] font-semibold transition"
+          >
+            <Download className="w-4 h-4 text-emerald-400" />
+            <span>Export CSV</span>
           </button>
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* Search box */}
-          <form onSubmit={handleSearchSubmit} className="relative">
+      {/* Date Filter Presets */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {DATE_PRESETS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => {
+                setPreset(p.id);
+                setPage(1);
+              }}
+              className={`min-h-[36px] px-3.5 py-1.5 rounded-xl text-[13px] font-semibold border transition ${
+                preset === p.id
+                  ? 'bg-blue-600 text-white border-blue-500'
+                  : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+
+        {preset === 'custom' && (
+          <div className="flex flex-wrap items-center gap-2.5 bg-slate-900 border border-slate-800 rounded-xl p-3 text-[13px]">
+            <label className="flex items-center gap-2 text-slate-300">
+              <span>From</span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => {
+                  setStartDate(e.target.value);
+                  setPage(1);
+                }}
+                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              />
+            </label>
+            <label className="flex items-center gap-2 text-slate-300">
+              <span>To</span>
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => {
+                  setEndDate(e.target.value);
+                  setPage(1);
+                }}
+                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              />
+            </label>
+          </div>
+        )}
+      </div>
+
+      {/* Dynamic Financial Summary (Recomputed across ALL filtered transactions, NOT just current page) */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg">
+          <span className="text-[13px] font-semibold text-slate-400 block">Purchases After Refunds</span>
+          <span className="text-[22px] sm:text-[24px] font-bold text-white tabular-nums block mt-1">
+            {formatAed(summary.purchases_after_refunds_aed, hideAmounts)}
+          </span>
+          {(summary.merchant_refunds_aed || 0) > 0 && (
+            <span className="text-[12px] text-emerald-400 block mt-0.5">
+              Includes {formatAed(summary.merchant_refunds_aed, hideAmounts)} refunds
+            </span>
+          )}
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg">
+          <span className="text-[13px] font-semibold text-slate-400 block">Instalment Charges</span>
+          <span className="text-[22px] sm:text-[24px] font-bold text-purple-300 tabular-nums block mt-1">
+            {formatAed(summary.instalment_charges_aed, hideAmounts)}
+          </span>
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg">
+          <span className="text-[13px] font-semibold text-slate-400 block">Interest &amp; Fees</span>
+          <span className="text-[22px] sm:text-[24px] font-bold text-rose-300 tabular-nums block mt-1">
+            {formatAed(summary.interest_and_fees_aed, hideAmounts)}
+          </span>
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg">
+          <span className="text-[13px] font-semibold text-slate-400 block">Card Repayments</span>
+          <span className="text-[22px] sm:text-[24px] font-bold text-emerald-400 tabular-nums block mt-1">
+            {formatAed(summary.card_repayments_aed, hideAmounts)}
+          </span>
+          <span className="text-[12px] text-slate-500 block mt-0.5">Bill payments (not income)</span>
+        </div>
+      </section>
+
+      {/* Undo Banner after bulk recategorisation */}
+      {undoBanner && (
+        <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 px-4 py-3 flex items-center justify-between gap-3 text-[14px] text-emerald-100">
+          <span>{undoBanner.message}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleUndoBatch}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 text-[13px] font-semibold"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Undo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setUndoBanner(null)}
+              className="p-1 text-slate-400 hover:text-white"
+              aria-label="Dismiss message"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-4 text-rose-200 text-[14px]">
+          {error}
+        </div>
+      )}
+
+      {/* Search Bar, Smart Filter Chips & Collapsible Advanced Filters */}
+      <section className="space-y-3">
+        <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Search merchant, notes..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-xl pl-9 pr-4 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder='Search merchants, notes, or try "Amazon November", "Above 1000", "HSBC dining"...'
+              className="w-full min-h-[44px] bg-slate-900 border border-slate-800 focus:border-blue-500 rounded-xl pl-10 pr-10 py-2 text-[14px] text-white placeholder-slate-500 focus:outline-none"
             />
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </form>
-
-          {/* Card filter */}
-          <div>
-            <select
-              value={selectedCardId || ''}
-              onChange={(e) => setSelectedCardId(e.target.value ? Number(e.target.value) : '')}
-              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-            >
-              <option value="">All Cards</option>
-              {cards.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.bank} - {c.name} (*{c.last4})
-                </option>
-              ))}
-            </select>
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput('');
+                  setAppliedSearch('');
+                  setPage(1);
+                }}
+                aria-label="Clear search"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
-
-          {/* Category filter */}
-          <div>
-            <select
-              value={selectedCategoryId}
-              onChange={(e) => setSelectedCategoryId(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[14px] font-semibold transition"
             >
-              <option value="">All Categories</option>
+              Search
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAdvancedFilters((v) => !v)}
+              className={`inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border text-[14px] font-semibold transition ${
+                showAdvancedFilters
+                  ? 'bg-slate-800 border-blue-500/50 text-white'
+                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>Filters</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectMode((v) => !v);
+                setSelectedIds(new Set());
+              }}
+              className={`inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border text-[13px] font-semibold transition ${
+                selectMode
+                  ? 'bg-blue-600/20 border-blue-500 text-blue-200'
+                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+              }`}
+            >
+              <CheckSquare className="w-4 h-4" />
+              <span>Select</span>
+            </button>
+          </div>
+        </form>
+
+        {/* Visible Smart Search Chips & Active Filter Chips */}
+        {(parsedChips.length > 0 || merchantFilter || drilldownLabel || hasActiveFilters) && (
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+            {drilldownLabel && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/15 border border-blue-500/35 text-blue-200 font-semibold">
+                {drilldownLabel}
+              </span>
+            )}
+            {parsedChips.map((chip, i) => (
+              <span
+                key={`${chip.key}-${i}`}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/35 text-indigo-200 font-semibold"
+              >
+                {chip.label}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput('');
+                    setAppliedSearch('');
+                    setPage(1);
+                  }}
+                  aria-label={`Remove ${chip.label}`}
+                  className="hover:text-white"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+            {merchantFilter && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/15 border border-blue-500/35 text-blue-200 font-semibold">
+                Merchant: {merchantFilter}
+                <button type="button" onClick={() => setMerchantFilter('')} aria-label="Remove merchant filter">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="text-slate-400 hover:text-white font-semibold underline underline-offset-2 ml-1"
+              >
+                Reset filters
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Collapsible Advanced Filters Panel */}
+        {showAdvancedFilters && (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[13px]">
+            <div>
+              <label className="block text-slate-400 mb-1">Bank</label>
+              <select
+                value={bankFilter}
+                onChange={(e) => {
+                  setBankFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+              >
+                <option value="">All Banks</option>
+                {availableBanks.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Category</label>
+              <select
+                value={categoryId}
+                onChange={(e) => {
+                  setCategoryId(e.target.value);
+                  setPage(1);
+                }}
+                className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+              >
+                <option value="">All Categories</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Min / Max Amount (AED)</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  placeholder="Min"
+                  value={minAmount}
+                  onChange={(e) => {
+                    setMinAmount(e.target.value);
+                    setPage(1);
+                  }}
+                  className="w-1/2 min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white"
+                />
+                <input
+                  type="number"
+                  placeholder="Max"
+                  value={maxAmount}
+                  onChange={(e) => {
+                    setMaxAmount(e.target.value);
+                    setPage(1);
+                  }}
+                  className="w-1/2 min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Spending Attribute</label>
+              <select
+                value={attributeFilter}
+                onChange={(e) => {
+                  setAttributeFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+              >
+                <option value="">Any Attribute</option>
+                <option value="one_time">One-time expenses</option>
+                <option value="recurring">Recurring expenses</option>
+                <option value="business">Business expenses</option>
+                <option value="reimbursable">Reimbursable</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Sort Order</label>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+              >
+                <option value="date_desc">Newest first</option>
+                <option value="date_asc">Oldest first</option>
+                <option value="amount_desc">Highest amount</option>
+                <option value="amount_asc">Lowest amount</option>
+                <option value="merchant_asc">Merchant (A–Z)</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-end gap-4 pb-1">
+              <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={onlyUncategorised}
+                  onChange={(e) => {
+                    setOnlyUncategorised(e.target.checked);
+                    setPage(1);
+                  }}
+                  className="accent-blue-500"
+                />
+                <span>Uncategorised only</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={onlyPossibleDuplicates}
+                  onChange={(e) => {
+                    setOnlyPossibleDuplicates(e.target.checked);
+                    setPage(1);
+                  }}
+                  className="accent-amber-500"
+                />
+                <span>Possible duplicates only</span>
+              </label>
+              {onOpenAccountDataManagement && (
+                <button
+                  type="button"
+                  onClick={onOpenAccountDataManagement}
+                  className="ml-auto text-[12px] font-semibold text-slate-400 hover:text-slate-200 underline underline-offset-2"
+                >
+                  Data Management (Bulk Clear)
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Quick Transaction Type Filter Pills */}
+        <div className="flex flex-wrap items-center gap-2">
+          {QUICK_FILTERS.map((qf) => {
+            const count = quickCounts[qf.id] ?? 0;
+            const active = quickFilter === qf.id;
+            return (
+              <button
+                key={qf.id}
+                type="button"
+                onClick={() => {
+                  setQuickFilter(qf.id);
+                  setPage(1);
+                }}
+                className={`min-h-[38px] px-3.5 py-1.5 rounded-full text-[13px] font-semibold border transition ${
+                  active
+                    ? 'bg-blue-600 text-white border-blue-500'
+                    : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                {qf.label} ({count})
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Bulk Recategorisation Bar (when Select Mode is active) */}
+      {selectMode && selectedIds.size > 0 && (
+        <div className="bg-blue-950/50 border border-blue-500/35 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+          <span className="font-bold text-white">
+            {selectedIds.size} {selectedIds.size === 1 ? 'transaction' : 'transactions'} selected
+          </span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              value={bulkCatId}
+              onChange={(e) => setBulkCatId(e.target.value)}
+              className="min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+            >
+              <option value="">Choose category...</option>
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
                 </option>
               ))}
             </select>
-          </div>
-
-          {/* Type filter */}
-          <div>
-            <select
-              value={transactionType}
-              onChange={(e) => setTransactionType(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+            <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={bulkCreateRule}
+                onChange={(e) => setBulkCreateRule(e.target.checked)}
+                className="accent-blue-500"
+              />
+              <span>Remember rule</span>
+            </label>
+            <button
+              type="button"
+              disabled={!bulkCatId}
+              onClick={handleBulkRecategorize}
+              className="min-h-[38px] px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold disabled:opacity-45"
             >
-              <option value="">All Types (Debits & Credits)</option>
-              <option value="debit">Debits Only (Expenses)</option>
-              <option value="credit">Credits Only (Payments/Refunds)</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Bulk Actions Banner (appears when rows selected) */}
-        {selectedTxIds.size > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-blue-600/10 border border-blue-500/30 rounded-xl">
-            <span className="text-xs font-semibold text-blue-300">
-              {selectedTxIds.size} transactions selected
-            </span>
-            <div className="flex flex-wrap items-center gap-3">
-              <select
-                value={bulkCategoryId}
-                onChange={(e) => {
-                  if (e.target.value === '__new__') {
-                    setAddCatTarget('bulk');
-                  } else {
-                    setBulkCategoryId(e.target.value);
-                  }
-                }}
-                className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none"
-              >
-                <option value="">Choose Category...</option>
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-                <option value="__new__">+ Create New Category...</option>
-              </select>
-
-              <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={bulkCreateRule}
-                  onChange={(e) => setBulkCreateRule(e.target.checked)}
-                  className="rounded bg-slate-800 border-slate-700 text-blue-600 focus:ring-0"
-                />
-                <span>Remember merchant rules</span>
-              </label>
-
-              <button
-                type="button"
-                onClick={handleBulkRecategorize}
-                disabled={!bulkCategoryId}
-                className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow transition disabled:opacity-50"
-              >
-                Apply Category
-              </button>
-
-              <button
-                type="button"
-                onClick={requestDeleteSelected}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-500 text-white font-semibold text-xs shadow transition"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete Selected ({selectedTxIds.size})</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Installment Plans & EMIs Section (Displayed separately when present) */}
-      {!isLoading && installmentTransactions.length > 0 && (
-        <div className="bg-slate-900 border border-purple-500/30 rounded-2xl shadow-xl overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 bg-purple-950/30 border-b border-purple-500/20">
-            <div className="flex items-center gap-2.5">
-              <div className="p-1.5 rounded-lg bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                <CalendarClock className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-bold text-white">Installment Plans &amp; EMIs</h2>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                    {installmentTransactions.length}{' '}
-                    {installmentTransactions.length === 1 ? 'item' : 'items'}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-400">
-                  Monthly installment plan charges separated from regular spending
-                </p>
-              </div>
-            </div>
-            <div className="text-right">
-              <span className="block text-[10px] font-semibold uppercase tracking-wider text-purple-300">
-                Total Installments
-              </span>
-              <span className="text-sm font-mono font-bold text-white">
-                AED {totalInstallmentAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-              </span>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-800/80 text-slate-400 font-semibold border-b border-slate-700 uppercase tracking-wider text-[10px]">
-                <tr>
-                  <th className="px-4 py-3 w-8"></th>
-                  <th className="px-4 py-3">Date</th>
-                  <th className="px-4 py-3">Card</th>
-                  <th className="px-4 py-3">Installment Plan / Description</th>
-                  <th className="px-4 py-3">Category</th>
-                  <th className="px-4 py-3 text-right">Amount</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800">
-                {installmentTransactions.map((tx) => renderTransactionRow(tx, true))}
-              </tbody>
-            </table>
+              Apply Category
+            </button>
           </div>
         </div>
       )}
 
-      {/* Regular Transactions Ledger Table */}
-      {(isLoading || transactions.length === 0 || regularTransactions.length > 0) && (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden">
-          {!isLoading && installmentTransactions.length > 0 && regularTransactions.length > 0 && (
-            <div className="flex items-center justify-between px-5 py-3 bg-slate-800/40 border-b border-slate-800">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                Regular Transactions ({regularTransactions.length})
-              </h2>
-            </div>
-          )}
-          {isLoading ? (
-            <div className="p-12 text-center text-xs text-slate-500">Loading transactions...</div>
-          ) : transactions.length === 0 ? (
-            <div className="p-12 text-center text-xs text-slate-500">
-              No transactions found matching your filters.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-800/80 text-slate-400 font-semibold border-b border-slate-700 uppercase tracking-wider text-[10px]">
+      {/* Main Content: Empty State vs Desktop Sticky Table + Mobile Activity List */}
+      {isLoading ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-12 text-center text-[15px] text-slate-400">
+          Loading transactions...
+        </div>
+      ) : txs.length === 0 ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 sm:p-10 text-center space-y-4">
+          <p className="text-[17px] font-bold text-white">No transactions match your current filters</p>
+          <p className="text-[14px] text-slate-400 max-w-md mx-auto">
+            {preset === 'this_month' && latestAvail
+              ? `No current-month transactions have been imported yet. Your latest statement data is from ${latestAvail.label}.`
+              : 'Try broadening your date range, clearing a filter chip, or searching for another merchant.'}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            {preset === 'this_month' && latestAvail && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPreset('custom');
+                  setStartDate(latestAvail.start_date);
+                  setEndDate(latestAvail.end_date);
+                  setPage(1);
+                }}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[14px] font-semibold"
+              >
+                View Latest Available Month ({latestAvail.label})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[14px] font-semibold"
+            >
+              Reset All Filters
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* DESKTOP STICKY TABLE (>= md) — Clean 6 Columns, Zero Technical Clutter, Zero Exposed Trash Icons */}
+          <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden">
+            <div className="max-h-[680px] overflow-auto">
+              <table className="w-full text-left text-[14px]">
+                <thead className="bg-slate-950/95 sticky top-0 z-10 text-slate-400 text-[12px] uppercase tracking-wider border-b border-slate-800 backdrop-blur-sm">
                   <tr>
-                    <th className="px-4 py-3 w-8">
-                      <button
-                        onClick={handleToggleSelectAll}
-                        className="text-slate-400 hover:text-white"
-                      >
-                        {selectedTxIds.size === transactions.length ? (
-                          <CheckSquare className="w-4 h-4 text-blue-400" />
-                        ) : (
-                          <Square className="w-4 h-4" />
-                        )}
-                      </button>
-                    </th>
-                    <th className="px-4 py-3">Date</th>
-                    <th className="px-4 py-3">Card</th>
-                    <th className="px-4 py-3">Merchant / Description</th>
-                    <th className="px-4 py-3">Category</th>
-                    <th className="px-4 py-3 text-right">Amount</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    {selectMode && <th className="px-3 py-3.5 w-10 text-center">Sel</th>}
+                    <th className="px-4 py-3.5 whitespace-nowrap">Date</th>
+                    <th className="px-4 py-3.5">Merchant</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Card</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Category</th>
+                    <th className="px-4 py-3.5 text-right whitespace-nowrap">Amount</th>
+                    <th className="px-3 py-3.5 w-12 text-right">More</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {regularTransactions.map((tx) => renderTransactionRow(tx, false))}
+                <tbody className="divide-y divide-slate-800/80">
+                  {txs.map((tx) => {
+                    const isCredit = tx.display_sign === '+';
+                    const isSelected = selectedIds.has(tx.id);
+                    return (
+                      <tr
+                        key={tx.id}
+                        onClick={() => (selectMode ? toggleSelect(tx.id) : openDetail(tx.id, 'details'))}
+                        className={`cursor-pointer transition ${
+                          isSelected
+                            ? 'bg-blue-900/20'
+                            : tx.exclude_from_analysis
+                            ? 'opacity-55 hover:bg-slate-800/40'
+                            : 'hover:bg-slate-800/40'
+                        }`}
+                      >
+                        {selectMode && (
+                          <td
+                            className="px-3 py-3.5 text-center"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleSelect(tx.id);
+                            }}
+                          >
+                            {isSelected ? (
+                              <CheckSquare className="w-4 h-4 text-blue-400 mx-auto" />
+                            ) : (
+                              <Square className="w-4 h-4 text-slate-600 mx-auto" />
+                            )}
+                          </td>
+                        )}
+                        <td className="px-4 py-3.5 whitespace-nowrap text-slate-300 text-[13px]">
+                          {formatReadableDate(tx.date)}
+                        </td>
+                        <td className="px-4 py-3.5 max-w-[340px]">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-semibold text-white text-[15px] truncate">
+                              {tx.display_merchant}
+                            </span>
+                            {tx.instalment_info && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30 shrink-0">
+                                <CalendarClock className="w-3 h-3" />
+                                EMI
+                              </span>
+                            )}
+                            {tx.splits?.length >= 2 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 shrink-0">
+                                <Split className="w-3 h-3" />
+                                Split
+                              </span>
+                            )}
+                            {tx.is_possible_duplicate && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                                <AlertTriangle className="w-3 h-3" />
+                                Duplicate?
+                              </span>
+                            )}
+                            {tx.exclude_from_analysis && (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-400 shrink-0">
+                                Excluded
+                              </span>
+                            )}
+                          </div>
+                          {tx.notes && (
+                            <p className="text-[12px] text-slate-400 truncate mt-0.5">{tx.notes}</p>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap text-[13px] text-slate-300">
+                          {tx.card_bank || tx.card_name}{' '}
+                          <span className="font-mono text-slate-400">•••• {tx.card_last4}</span>
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          <CategoryBadge
+                            name={tx.category_name}
+                            color={tx.category_color}
+                            icon={tx.category_icon}
+                          />
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap text-right">
+                          <div
+                            className={`font-mono font-bold text-[15px] tabular-nums ${
+                              isCredit ? 'text-emerald-400' : 'text-white'
+                            }`}
+                          >
+                            {hideAmounts ? 'AED •••••' : `${tx.display_sign}${formatAed(tx.amount)}`}
+                          </div>
+                          {isCredit && (
+                            <span className="text-[11px] font-medium text-emerald-300/80 block">
+                              {tx.financial_type_label}
+                            </span>
+                          )}
+                        </td>
+                        <td
+                          className="px-3 py-3.5 text-right relative"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            aria-label={`More options for ${tx.display_merchant}`}
+                            onClick={() =>
+                              setOpenMenuTxId(openMenuTxId === tx.id ? null : tx.id)
+                            }
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+
+                          {openMenuTxId === tx.id && (
+                            <div className="absolute right-3 mt-1 w-52 bg-slate-950 border border-slate-700 rounded-xl shadow-2xl py-1.5 z-30 text-[13px] text-left">
+                              <button
+                                type="button"
+                                onClick={() => handleQuickAction(tx, 'details')}
+                                className="w-full px-3.5 py-2 text-slate-200 hover:bg-slate-800 flex items-center gap-2"
+                              >
+                                <Edit2 className="w-3.5 h-3.5 text-blue-400" />
+                                <span>View Details &amp; Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleQuickAction(tx, 'merchant')}
+                                className="w-full px-3.5 py-2 text-slate-200 hover:bg-slate-800 flex items-center gap-2"
+                              >
+                                <Store className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>Merchant History</span>
+                              </button>
+                              {tx.transaction_type === 'debit' && tx.financial_type === 'purchase' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickAction(tx, 'split')}
+                                  className="w-full px-3.5 py-2 text-slate-200 hover:bg-slate-800 flex items-center gap-2"
+                                >
+                                  <Split className="w-3.5 h-3.5 text-indigo-400" />
+                                  <span>Split Transaction</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleQuickAction(tx, 'one_time')}
+                                className="w-full px-3.5 py-2 text-slate-200 hover:bg-slate-800 flex items-center gap-2"
+                              >
+                                <Tag className="w-3.5 h-3.5 text-amber-400" />
+                                <span>
+                                  {tx.spending_attribute === 'one_time' ? 'Mark as Regular' : 'Mark as One-Time'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleQuickAction(tx, 'exclude')}
+                                className="w-full px-3.5 py-2 text-slate-200 hover:bg-slate-800 flex items-center gap-2"
+                              >
+                                <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+                                <span>
+                                  {tx.exclude_from_analysis ? 'Include in Analysis' : 'Exclude from Analysis'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleQuickAction(tx, 'report_dup')}
+                                className="w-full px-3.5 py-2 text-slate-200 hover:bg-slate-800 flex items-center gap-2"
+                              >
+                                <Flag className="w-3.5 h-3.5 text-amber-300" />
+                                <span>Report Duplicate</span>
+                              </button>
+                              <div className="my-1 border-t border-slate-800" />
+                              <button
+                                type="button"
+                                onClick={() => handleQuickAction(tx, 'delete')}
+                                className="w-full px-3.5 py-2 text-rose-400 hover:bg-rose-500/10 flex items-center gap-2"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete Transaction</span>
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {/* MOBILE BANKING-STYLE DATE-GROUPED ACTIVITY LIST (< md) */}
+          <div className="md:hidden space-y-4">
+            {mobileGroups.map((grp) => (
+              <div key={grp.date} className="space-y-2">
+                <h3 className="text-[13px] font-bold text-slate-400 px-1">
+                  {formatReadableDate(grp.date)}
+                </h3>
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl divide-y divide-slate-800 overflow-hidden">
+                  {grp.items.map((tx) => {
+                    const isCredit = tx.display_sign === '+';
+                    const isSelected = selectedIds.has(tx.id);
+                    return (
+                      <button
+                        key={tx.id}
+                        type="button"
+                        onClick={() => (selectMode ? toggleSelect(tx.id) : openDetail(tx.id, 'details'))}
+                        className={`w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 transition ${
+                          isSelected ? 'bg-blue-900/20' : 'active:bg-slate-800/60'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {selectMode ? (
+                            isSelected ? (
+                              <CheckSquare className="w-5 h-5 text-blue-400 shrink-0" />
+                            ) : (
+                              <Square className="w-5 h-5 text-slate-600 shrink-0" />
+                            )
+                          ) : (
+                            <span
+                              className="w-9 h-9 rounded-xl flex items-center justify-center text-[13px] font-bold text-white shrink-0"
+                              style={{ backgroundColor: `${tx.category_color || '#3b82f6'}28`, border: `1px solid ${tx.category_color || '#3b82f6'}55` }}
+                            >
+                              {(tx.display_merchant || '?').slice(0, 1).toUpperCase()}
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <span className="text-[15px] font-semibold text-white block truncate">
+                              {tx.display_merchant}
+                            </span>
+                            <span className="text-[12px] text-slate-400 block truncate">
+                              {tx.category_name} · •••• {tx.card_last4}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <span
+                            className={`font-mono font-bold text-[15px] tabular-nums block ${
+                              isCredit ? 'text-emerald-400' : 'text-white'
+                            }`}
+                          >
+                            {hideAmounts ? 'AED •••••' : `${tx.display_sign}${formatAed(tx.amount)}`}
+                          </span>
+                          {isCredit && (
+                            <span className="text-[11px] text-emerald-300/80 block">
+                              {tx.financial_type_label}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Pagination */}
+          {pagination.total_pages > 1 && (
+            <div className="flex items-center justify-between gap-3 pt-1 text-[13px] text-slate-400">
+              <span>
+                Page <strong className="text-white">{pagination.page}</strong> of{' '}
+                <strong className="text-white">{pagination.total_pages}</strong> ({pagination.total_count} total)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={pagination.page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Previous</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={pagination.page >= pagination.total_pages}
+                  onClick={() => setPage((p) => Math.min(pagination.total_pages, p + 1))}
+                  className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 disabled:opacity-40"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
           )}
-        </div>
+        </>
       )}
 
-      {/* 2-Step Double Confirmation Modal */}
-      {(() => {
-        const copy = getDeleteModalCopy();
-        return (
-          <DoubleConfirmModal
-            isOpen={deleteModal.isOpen}
-            title={copy.title}
-            description={copy.description}
-            finalWarning={copy.finalWarning}
-            confirmLabel={copy.confirmLabel}
-            isProcessing={isDeleting}
-            onCancel={() => setDeleteModal({ isOpen: false, mode: null, tx: null })}
-            onConfirm={executeConfirmedDelete}
-          />
-        );
-      })()}
+      {/* Transaction Details Drawer (Desktop Side Panel / Mobile Full Screen) */}
+      <TransactionDetailDrawer
+        txId={detailState.txId}
+        initialMode={detailState.mode}
+        categories={categories}
+        hideAmounts={hideAmounts}
+        onClose={closeDetail}
+        onUpdated={() => {
+          loadLedger();
+          if (onDataChanged) onDataChanged();
+        }}
+        onOpenMerchantHistory={(pat) => {
+          closeDetail();
+          setMerchantModalPattern(pat);
+        }}
+        onRequestDelete={(tx) => setDeleteTarget(tx)}
+      />
+
+      {/* Merchant History Modal */}
+      <MerchantHistoryModal
+        merchantPattern={merchantModalPattern}
+        categories={categories}
+        hideAmounts={hideAmounts}
+        onClose={() => setMerchantModalPattern(null)}
+        onFilterByMerchant={(pat) => {
+          setMerchantFilter(pat);
+          setPage(1);
+        }}
+        onUpdated={() => {
+          loadLedger();
+          if (onDataChanged) onDataChanged();
+        }}
+      />
+
+      {/* Smart Categorisation Assistant (Needs Review) */}
+      <CategorizationReviewModal
+        isOpen={showReviewModal}
+        onClose={() => setShowReviewModal(false)}
+        categories={categories}
+        cardId={selectedCardId}
+        dateRange={{ preset, startDate, endDate }}
+        hideAmounts={hideAmounts}
+        onApplied={() => {
+          loadLedger();
+          if (onDataChanged) onDataChanged();
+        }}
+      />
+
       {/* Quick Add Custom Category Modal */}
       <AddCategoryModal
-        isOpen={Boolean(addCatTarget)}
-        onClose={() => setAddCatTarget(null)}
-        onSaved={async (created) => {
-          if (onDataChanged) await onDataChanged();
-          if (created?.id) {
-            if (addCatTarget === 'row') setEditCatId(String(created.id));
-            else if (addCatTarget === 'bulk') setBulkCategoryId(String(created.id));
-          }
+        isOpen={showAddCategoryModal}
+        onClose={() => setShowAddCategoryModal(false)}
+        onSaved={() => {
+          if (onDataChanged) onDataChanged();
         }}
+      />
+
+      {/* 2-Step Protected Delete Confirmation Modal */}
+      <DoubleConfirmModal
+        isOpen={Boolean(deleteTarget)}
+        title="Delete Transaction Permanently?"
+        description={
+          deleteTarget
+            ? `You are about to permanently delete "${deleteTarget.display_merchant}" (${formatAed(deleteTarget.amount)} on ${formatReadableDate(deleteTarget.date)}). Deleting an imported bank transaction can cause analytics to differ from your statement. Consider using "Exclude from Analysis" instead.`
+            : ''
+        }
+        finalWarning={
+          deleteTarget
+            ? `Final confirmation: Permanently delete "${deleteTarget.display_merchant}" (${formatAed(deleteTarget.amount)})? This cannot be undone and will not affect similar transactions.`
+            : ''
+        }
+        confirmLabel="Yes, Delete Permanently"
+        isProcessing={isDeleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
       />
     </div>
   );

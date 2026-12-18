@@ -2,7 +2,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, date
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 from dateutil import parser as dateutil_parser
 
 @dataclass
@@ -142,3 +142,90 @@ def compute_transaction_fingerprint(card_id: int, tx_date: date, amount: float, 
     clean_desc = re.sub(r'[^a-zA-Z0-9]', '', description.lower())[:30]
     payload = f"{card_id}|{tx_date.isoformat()}|{round(abs(amount), 2)}|{clean_desc}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+# Guards so consecutive equal-amount contra filtering never removes EMI conversions or real card bill repayments
+_CONTRA_EMI_CONVERSION_RE = re.compile(
+    r"\b(epp\s+conversion|emi\s+conversion|installment\s+conversion|instalment\s+conversion|"
+    r"flexipay\s+conversion|easy\s+payment\s+conversion|converted\s+to\s+(?:emi|epp|installment|instalment))\b",
+    re.IGNORECASE,
+)
+_CONTRA_BILL_REPAYMENT_RE = re.compile(
+    r"\b(card\s+payment\s+received|payment\s+received|online\s+payment|autopay|auto\s+pay|"
+    r"payment\s*[-–]\s*thank\s*you|bill\s+payment|direct\s+debit\s+payment)\b",
+    re.IGNORECASE,
+)
+_CONTRA_FEE_WAIVER_RE = re.compile(
+    r"\b(fee\s+(?:reversal|waiver|refund)|reversal\s+waiver|annual\s+fee\s+waiv|waived\s+fee|waiver)\b",
+    re.IGNORECASE,
+)
+
+
+def is_offsetting_contra_pair(
+    date_a: Optional[date],
+    type_a: str,
+    amt_a: float,
+    desc_a: str,
+    date_b: Optional[date],
+    type_b: str,
+    amt_b: float,
+    desc_b: str,
+) -> bool:
+    """
+    Identify zero-net back-to-back offsetting Credit + Debit contra entries on the exact same date
+    with the exact same positive amount (e.g., Ajman Bank 'SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS 428.05 Cr'
+    immediately followed by 'MURABAHA FINANCE PAYMENT DUE 428.05 Dr', or same-day voided authorizations).
+
+    Explicitly preserves:
+      - EMI / EPP conversion credits (handled separately to prevent financed lump-sum double-counting)
+      - Legitimate card bill repayments that happen to match a same-day purchase amount
+      - Explicit bank fee reversals / waivers (tracked separately in fee-waiver audit trails)
+    """
+    if date_a is None or date_b is None or date_a != date_b:
+        return False
+    ta = (type_a or "").strip().lower()
+    tb = (type_b or "").strip().lower()
+    if ta not in ("debit", "credit") or tb not in ("debit", "credit") or ta == tb:
+        return False
+    a_val = round(abs(float(amt_a or 0.0)), 2)
+    b_val = round(abs(float(amt_b or 0.0)), 2)
+    if a_val <= 0.0 or abs(a_val - b_val) >= 0.005:
+        return False
+
+    da = desc_a or ""
+    db = desc_b or ""
+    if _CONTRA_EMI_CONVERSION_RE.search(da) or _CONTRA_EMI_CONVERSION_RE.search(db):
+        return False
+    if _CONTRA_BILL_REPAYMENT_RE.search(da) or _CONTRA_BILL_REPAYMENT_RE.search(db):
+        return False
+    if _CONTRA_FEE_WAIVER_RE.search(da) or _CONTRA_FEE_WAIVER_RE.search(db):
+        return False
+    return True
+
+
+def filter_offsetting_contra_pairs(rows: List[ParsedTransaction]) -> Tuple[List[ParsedTransaction], int]:
+    """
+    Remove consecutive same-date, equal-amount opposite-direction (Credit+Debit or Debit+Credit)
+    zero-net contra pairs during statement parsing. Returns (filtered_rows, excluded_pairs_count).
+    """
+    filtered: List[ParsedTransaction] = []
+    excluded_pairs = 0
+    i = 0
+    n = len(rows)
+    while i < n:
+        if i + 1 < n and is_offsetting_contra_pair(
+            rows[i].parsed_date,
+            rows[i].transaction_type,
+            rows[i].amount,
+            rows[i].cleaned_description,
+            rows[i + 1].parsed_date,
+            rows[i + 1].transaction_type,
+            rows[i + 1].amount,
+            rows[i + 1].cleaned_description,
+        ):
+            excluded_pairs += 1
+            i += 2
+            continue
+        filtered.append(rows[i])
+        i += 1
+    return filtered, excluded_pairs

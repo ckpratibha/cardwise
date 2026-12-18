@@ -1,35 +1,90 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   UploadCloud,
   FileText,
   AlertCircle,
   CheckCircle2,
   Trash2,
-  Calendar,
-  Layers,
-  ArrowRight,
-  RefreshCw,
-  Sparkles,
-  FileSpreadsheet,
-  FileCheck,
-  CheckSquare,
-  Square,
-  Edit2,
-  RotateCcw,
-  SlidersHorizontal,
+  Mail,
+  History,
   Lock,
   CalendarClock,
-  Mail,
-  XCircle,
+  CheckSquare,
+  Square,
+  ChevronDown,
+  ChevronUp,
+  MoreVertical,
+  Eye,
+  Building2,
+  X,
+  Sparkles,
+  ShieldCheck,
+  SlidersHorizontal,
+  ArrowRight,
   Flag,
+  RefreshCw,
 } from 'lucide-react';
 import { api } from '../services/api';
-import CategoryBadge from '../components/CategoryBadge';
 import DoubleConfirmModal from '../components/DoubleConfirmModal';
-import EmailIngestionCard from '../components/EmailIngestionCard';
+import ImportEmailTab from '../components/ImportEmailTab';
 import ReportParsingIssueModal from '../components/ReportParsingIssueModal';
 import AddCategoryModal from '../components/AddCategoryModal';
 import { isInstallmentTransaction, extractInstallmentProgress } from '../utils/installments';
+
+const SUPPORTED_UAE_BANKS = [
+  'Emirates NBD (ENBD)',
+  'ADCB',
+  'First Abu Dhabi Bank (FAB)',
+  'HSBC UAE',
+  'Mashreq',
+  'Emirates Islamic',
+  'Dubai Islamic Bank (DIB)',
+  'Standard Chartered UAE',
+  'Ajman Bank',
+  'Commercial Bank of Dubai (CBD)',
+  'RAKBANK',
+];
+
+function formatShortDate(iso) {
+  if (!iso) return '';
+  const d = new Date(`${String(iso).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function formatStatementPeriod(startIso, endIso) {
+  if (!startIso && !endIso) return 'Not available';
+  if (!startIso) return formatShortDate(endIso);
+  if (!endIso) return formatShortDate(startIso);
+  const s = new Date(`${String(startIso).slice(0, 10)}T00:00:00`);
+  const e = new Date(`${String(endIso).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return `${startIso} – ${endIso}`;
+  const sPart =
+    s.getFullYear() === e.getFullYear()
+      ? s.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+      : s.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const ePart = e.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  return `${sPart} – ${ePart}`;
+}
+
+function formatAed(val) {
+  const n = Number(val || 0);
+  return `AED ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+const IMPORT_STATUS_BADGE = {
+  imported: { label: 'Imported', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  needs_review: { label: 'Needs Review', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+  duplicate: { label: 'Duplicate', cls: 'bg-slate-800 text-slate-300 border-slate-700' },
+  incomplete: { label: 'Incomplete', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+  failed: { label: 'Failed', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
+};
+
+const PENDING_STATUS_BADGE = {
+  ready: { label: 'Ready to review', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
+  needs_password: { label: 'Password required', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+  needs_card: { label: 'Card confirmation required', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/30' },
+};
 
 export default function ImportStatement({
   cards = [],
@@ -37,72 +92,101 @@ export default function ImportStatement({
   initialCardId = null,
   onImportSuccess,
   onCategoriesUpdated,
+  onNavigateDashboard,
+  onNavigateTransactions,
+  onOpenAccountSettings,
+  onOpenFreeConverter,
 }) {
-  const [selectedCardId, setSelectedCardId] = useState(initialCardId || cards[0]?.id || '');
+  const [activeTab, setActiveTab] = useState('upload'); // 'upload' | 'email' | 'history'
+  const [selectedCardId, setSelectedCardId] = useState(initialCardId ? String(initialCardId) : '');
   const [file, setFile] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
   const [isCommitting, setIsCommitting] = useState(false);
   const [previewData, setPreviewData] = useState(null);
   const [editableRows, setEditableRows] = useState([]);
+  const [showTransactionsTable, setShowTransactionsTable] = useState(false);
+  const [showColumnMapper, setShowColumnMapper] = useState(false);
   const [error, setError] = useState('');
-  const [successMessage, setSuccessMessage] = useState('');
+  const [importSuccess, setImportSuccess] = useState(null); // { importedCount, skippedCount, cardLabel }
+
   const [history, setHistory] = useState([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
-  const fileInputRef = useRef(null);
+  const [expandedHistoryId, setExpandedHistoryId] = useState(null);
+  const [openHistoryMenuId, setOpenHistoryMenuId] = useState(null);
+  const [rollbackTarget, setRollbackTarget] = useState(null);
+  const [isRollingBack, setIsRollingBack] = useState(false);
 
-  // Password-protected PDF modal state
+  const [pendingQueue, setPendingQueue] = useState([]);
+  const [activePendingId, setActivePendingId] = useState(null);
+  const [pendingCardOverrides, setPendingCardOverrides] = useState({});
+
+  const [showBanksModal, setShowBanksModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [pdfPassword, setPdfPassword] = useState('');
-  const [savePassword, setSavePassword] = useState(true);
+  const [savePassword, setSavePassword] = useState(false);
   const [passwordError, setPasswordError] = useState('');
 
-  // Column override mapping state
   const [mappedDateCol, setMappedDateCol] = useState(0);
   const [mappedDescCol, setMappedDescCol] = useState(1);
   const [mappedAmtCol, setMappedAmtCol] = useState(2);
 
-  // Auto-detected statement payment due summary (saved onto card on commit)
   const [statementDueDate, setStatementDueDate] = useState('');
   const [statementTotalDue, setStatementTotalDue] = useState('');
   const [statementMinDue, setStatementMinDue] = useState('');
   const [statementCurrentBalance, setStatementCurrentBalance] = useState('');
 
-  // Pending Email Statements Review Queue state
-  const [pendingQueue, setPendingQueue] = useState([]);
-  const [activePendingId, setActivePendingId] = useState(null);
-  const [pendingCardOverrides, setPendingCardOverrides] = useState({});
   const [issueModal, setIssueModal] = useState({ isOpen: false, context: {} });
   const [addCatRowIdx, setAddCatRowIdx] = useState(null);
 
-  React.useEffect(() => {
+  const fileInputRef = useRef(null);
+
+  useEffect(() => {
     if (initialCardId) {
-      setSelectedCardId(initialCardId);
-    } else if (cards.length > 0 && !selectedCardId) {
-      setSelectedCardId(cards[0].id);
+      setSelectedCardId(String(initialCardId));
     }
-  }, [cards, initialCardId]);
-
-  const selectedCard = cards.find((c) => Number(c.id) === Number(selectedCardId));
-
-  React.useEffect(() => {
-    fetchHistory();
-    fetchPendingQueue();
-  }, [selectedCardId]);
+  }, [initialCardId]);
 
   const fetchPendingQueue = async () => {
     try {
       const data = await api.getPendingStatements();
       setPendingQueue(Array.isArray(data) ? data : []);
-    } catch (err) {
-      console.error('Failed to fetch pending statements:', err);
+    } catch {
+      // Non-fatal
     }
   };
+
+  const fetchHistory = async () => {
+    try {
+      setIsLoadingHistory(true);
+      const data = await api.getStatementsHistory(null);
+      setHistory(Array.isArray(data) ? data : []);
+    } catch {
+      // Non-fatal
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchHistory();
+    fetchPendingQueue();
+  }, []);
+
+  const activeCards = cards.filter((c) => c.is_active !== false && c.card_status !== 'archived' && c.card_status !== 'closed');
 
   const applyPreviewData = (data) => {
     setPreviewData(data);
     setShowPasswordModal(false);
     setPasswordError('');
+    setShowTransactionsTable(false);
+    setShowColumnMapper(false);
+
+    if (data.card_id) {
+      setSelectedCardId(String(data.card_id));
+    } else {
+      setSelectedCardId('');
+    }
 
     if (data.password_saved && onImportSuccess) {
       onImportSuccess();
@@ -111,7 +195,6 @@ export default function ImportStatement({
     const dCol = data.columns_detected?.date ?? 0;
     const descCol = data.columns_detected?.description ?? (data.raw_headers?.length > 3 ? 3 : 1);
     const aCol = data.columns_detected?.amount ?? (data.raw_headers?.length > 4 ? 4 : 2);
-
     setMappedDateCol(dCol);
     setMappedDescCol(descCol);
     setMappedAmtCol(aCol);
@@ -148,20 +231,94 @@ export default function ImportStatement({
     );
   };
 
-  const handleReviewPending = async (item, password = null, shouldSavePassword = true) => {
-    const targetCardId = pendingCardOverrides[item.id] || item.card_id || selectedCardId;
-    if (!targetCardId) {
-      setError('Please select which card this pending statement belongs to.');
+  const handleFileSelected = (selectedFile) => {
+    setError('');
+    setPasswordError('');
+    setPdfPassword('');
+    setSavePassword(false);
+    setShowPasswordModal(false);
+    setImportSuccess(null);
+    setActivePendingId(null);
+
+    const ext = (selectedFile.name.split('.').pop() || '').toLowerCase();
+    if (!['csv', 'xlsx', 'xls', 'pdf', 'txt'].includes(ext)) {
+      setError(`We couldn't read .${ext} files. Please choose a PDF, Excel (.xlsx), or CSV statement.`);
       return;
     }
-    setActivePendingId(item.id);
-    setSelectedCardId(Number(targetCardId));
+    setFile(selectedFile);
+    // Automatic detection by default (only pass initialCardId if user explicitly came from a card's missing cell)
+    const hintCardId = initialCardId ? Number(initialCardId) : null;
+    generatePreview(selectedFile, hintCardId);
+  };
+
+  const handleFileDrop = (e) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      handleFileSelected(e.dataTransfer.files[0]);
+    }
+  };
+
+  const generatePreview = async (targetFile, cardId = null, password = null, shouldSavePassword = false) => {
     setIsLoadingPreview(true);
     setError('');
     setPasswordError('');
-    setSuccessMessage('');
     try {
-      const data = await api.previewPendingStatement(item.id, targetCardId, password, shouldSavePassword);
+      const data = await api.previewStatement(cardId, targetFile, password, shouldSavePassword);
+      applyPreviewData(data);
+    } catch (err) {
+      const detailStr = String(err.detail || err.message || '');
+      if (detailStr.includes('PASSWORD_REQUIRED') || detailStr.includes('INVALID_PASSWORD') || err.status === 401) {
+        setShowPasswordModal(true);
+        if (detailStr.includes('INVALID_PASSWORD')) {
+          setPasswordError('That password did not open this statement. Please check and try again.');
+        } else if (detailStr.includes('saved password')) {
+          setPasswordError('Your saved password did not open this statement. Enter the password provided by your bank.');
+        } else {
+          setPasswordError('');
+        }
+      } else {
+        setShowPasswordModal(false);
+        setPdfPassword('');
+        setError(detailStr || 'We were unable to read this statement. Please check that it is an original PDF, Excel, or CSV bank statement.');
+      }
+    } finally {
+      setIsLoadingPreview(false);
+    }
+  };
+
+  const handlePasswordSubmit = (e) => {
+    e.preventDefault();
+    if (!pdfPassword.trim()) {
+      setPasswordError('Please enter your statement password.');
+      return;
+    }
+    if (activePendingId) {
+      const item = pendingQueue.find((p) => p.id === activePendingId);
+      if (item) {
+        handleReviewPending(item, pdfPassword, savePassword);
+      }
+    } else if (file) {
+      const cid = selectedCardId ? Number(selectedCardId) : initialCardId ? Number(initialCardId) : null;
+      generatePreview(file, cid, pdfPassword, savePassword);
+    }
+  };
+
+  const handleReviewPending = async (item, password = null, shouldSavePassword = false) => {
+    const targetCardId = pendingCardOverrides[item.id] || item.card_id || selectedCardId || activeCards[0]?.id;
+    if (!targetCardId) {
+      setError('Please choose which credit card this statement belongs to before reviewing.');
+      return;
+    }
+    setActivePendingId(item.id);
+    setSelectedCardId(String(targetCardId));
+    setActiveTab('upload');
+    setIsLoadingPreview(true);
+    setError('');
+    setPasswordError('');
+    setImportSuccess(null);
+    try {
+      const data = await api.previewPendingStatement(item.id, Number(targetCardId), password, shouldSavePassword);
       applyPreviewData(data);
       fetchPendingQueue();
     } catch (err) {
@@ -169,18 +326,15 @@ export default function ImportStatement({
       if (detailStr.includes('PASSWORD_REQUIRED') || detailStr.includes('INVALID_PASSWORD') || err.status === 401) {
         setShowPasswordModal(true);
         if (detailStr.includes('INVALID_PASSWORD')) {
-          setPasswordError('Incorrect password. Please try again.');
-        } else if (detailStr.includes('saved password')) {
-          setPasswordError('Saved password did not unlock this file. Enter the new password to update it.');
+          setPasswordError('That password did not open this statement. Please try again.');
         } else {
           setPasswordError('');
         }
       } else {
         setShowPasswordModal(false);
         setPdfPassword('');
-        setError(detailStr || 'Failed to preview pending statement');
+        setError(detailStr || 'We were unable to open this statement.');
         fetchPendingQueue();
-        if (onImportSuccess) onImportSuccess();
       }
     } finally {
       setIsLoadingPreview(false);
@@ -198,443 +352,93 @@ export default function ImportStatement({
       fetchPendingQueue();
       if (onImportSuccess) onImportSuccess();
     } catch (err) {
-      setError(err.message || 'Failed to dismiss pending statement');
+      setError(err.message || 'Could not remove statement from review list.');
     }
   };
 
-  const fetchHistory = async () => {
-    try {
-      setIsLoadingHistory(true);
-      const data = await api.getStatementsHistory(selectedCardId || null);
-      setHistory(data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsLoadingHistory(false);
-    }
-  };
-
-  const handleFileDrop = (e) => {
-    e.preventDefault();
-    setIsDragging(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleFileSelected(e.dataTransfer.files[0]);
-    }
-  };
-
-  const handleFileSelected = (selectedFile) => {
+  const handleTrySample = async () => {
     setError('');
-    setPasswordError('');
-    setPdfPassword('');
-    setShowPasswordModal(false);
-    setSuccessMessage('');
-    setActivePendingId(null);
-    const ext = selectedFile.name.split('.').pop().toLowerCase();
-    if (!['csv', 'xlsx', 'xls', 'pdf', 'txt'].includes(ext)) {
-      setError(`Unsupported file type: .${ext}. Please upload CSV, XLSX, or PDF.`);
-      return;
-    }
-    setFile(selectedFile);
-    generatePreview(selectedFile, selectedCardId);
-  };
-
-  const generatePreview = async (targetFile, cardId, password = null, shouldSavePassword = true) => {
-    if (!cardId) {
-      setError('Please select which card this statement belongs to.');
-      return;
-    }
-    setIsLoadingPreview(true);
-    setError('');
-    setPasswordError('');
+    setImportSuccess(null);
     try {
-      const data = await api.previewStatement(cardId, targetFile, password, shouldSavePassword);
-      setPreviewData(data);
-      setShowPasswordModal(false);
-      setPasswordError('');
-
-      // Refresh card list immediately so saved-password badge updates without reload
-      if (data.password_saved && onImportSuccess) {
-        onImportSuccess();
-      }
-
-      const dCol = data.columns_detected?.date ?? 0;
-      const descCol = data.columns_detected?.description ?? (data.raw_headers?.length > 3 ? 3 : 1);
-      const aCol = data.columns_detected?.amount ?? (data.raw_headers?.length > 4 ? 4 : 2);
-
-      setMappedDateCol(dCol);
-      setMappedDescCol(descCol);
-      setMappedAmtCol(aCol);
-
-      // Populate auto-detected payment due date & total due from statement summary
-      setStatementDueDate(data.statement_due_date || '');
-      setStatementTotalDue(
-        data.statement_total_due !== null && data.statement_total_due !== undefined
-          ? String(data.statement_total_due)
-          : ''
-      );
-      setStatementMinDue(
-        data.statement_min_due !== null && data.statement_min_due !== undefined
-          ? String(data.statement_min_due)
-          : ''
-      );
-      setStatementCurrentBalance(
-        data.statement_current_balance !== null && data.statement_current_balance !== undefined
-          ? String(data.statement_current_balance)
-          : ''
-      );
-
-      // Initialize interactive editable rows
-      setEditableRows(
-        (data.preview_rows || []).map((row, idx) => ({
-          ...row,
-          id: idx,
-          is_included: !row.is_duplicate,
-          is_installment: isInstallmentTransaction(row.cleaned_description || row.raw_description),
-          edited_date: row.parsed_date || row.raw_date,
-          edited_description: row.cleaned_description,
-          edited_amount: row.parsed_amount,
-          edited_type: row.transaction_type,
-          edited_category_id: row.suggested_category_id,
-        }))
-      );
-    } catch (err) {
-      const detailStr = String(err.detail || err.message || '');
-      if (detailStr.includes('PASSWORD_REQUIRED') || detailStr.includes('INVALID_PASSWORD') || err.status === 401) {
-        setShowPasswordModal(true);
-        if (detailStr.includes('INVALID_PASSWORD')) {
-          setPasswordError('Incorrect password. Please try again.');
-        } else if (detailStr.includes('saved password')) {
-          setPasswordError('Saved password did not unlock this file. Enter the new password to update it.');
-        } else {
-          setPasswordError('');
-        }
+      const sampleName = 'emirates_nbd_statement_sample.csv';
+      const res = await fetch(`/sample_statements/${sampleName}`);
+      let blob;
+      if (res.ok) {
+        blob = await res.blob();
       } else {
-        setShowPasswordModal(false);
-        setPdfPassword('');
-        setError(detailStr || 'Failed to preview statement');
-        setPreviewData(null);
-        setEditableRows([]);
+        const csvText =
+          `Transaction Date,Description,Amount,Type\n` +
+          `12/10/2026,CARREFOUR HYPERMARKET DUBAI,245.50,Debit\n` +
+          `15/10/2026,ENOC SERVICE STATION,160.00,Debit\n` +
+          `19/10/2026,TALABAT DUBAI,92.00,Debit\n` +
+          `24/10/2026,ONLINE PAYMENT THANK YOU,500.00,Credit\n`;
+        blob = new Blob([csvText], { type: 'text/csv' });
       }
-    } finally {
-      setIsLoadingPreview(false);
+      const sampleFile = new File([blob], sampleName, { type: blob.type });
+      setFile(sampleFile);
+      generatePreview(sampleFile, selectedCardId ? Number(selectedCardId) : null);
+    } catch {
+      setError('Could not load the sample statement right now.');
     }
   };
 
-  const handlePasswordSubmit = (e) => {
-    e.preventDefault();
-    if (!pdfPassword) {
-      setPasswordError('Please enter a password.');
-      return;
-    }
-    if (activePendingId) {
-      const item = pendingQueue.find((p) => p.id === activePendingId);
-      if (item) {
-        handleReviewPending(item, pdfPassword, savePassword);
-        return;
-      }
-    }
-    if (file && selectedCardId) {
-      generatePreview(file, selectedCardId, pdfPassword, savePassword);
+  const handleCardConfirmChange = async (newCardId) => {
+    setSelectedCardId(newCardId);
+    if (file && newCardId && !activePendingId) {
+      // Re-check duplicates & card assignment cleanly for the selected card
+      await generatePreview(file, Number(newCardId), pdfPassword || null, false);
     }
   };
 
-  const reMapFromRawRows = (newDateCol, newDescCol, newAmtCol) => {
-    if (!previewData || !previewData.raw_rows || previewData.raw_rows.length === 0) return;
-
-    const updated = previewData.raw_rows
-      .filter((row) => {
-        if (!row || row.length === 0) return false;
-        const first = String(row[0] || '').toLowerCase();
-        return !['primary card', 'card no', 'subtotal', 'total', 'previous balance', 'closing balance', 'page '].some((t) =>
-          first.includes(t)
-        );
-      })
-      .map((row, idx) => {
-        const rawDate = row[newDateCol] ? String(row[newDateCol]).trim() : '';
-        const rawDesc = row[newDescCol] ? String(row[newDescCol]).trim() : '';
-        const rawAmt = row[newAmtCol] ? String(row[newAmtCol]).trim() : '0';
-
-        const cleanAmtStr = rawAmt.replace(/[^\d.-]/g, '');
-        const parsedAmt = Math.abs(parseFloat(cleanAmtStr) || 0);
-
-        const amtUpper = rawAmt.toUpperCase();
-        let txType = 'debit';
-        if (amtUpper.endsWith('CR') || amtUpper.includes(' CR') || rawAmt.includes('-')) {
-          txType = 'credit';
-        }
-
-        const descUpper = rawDesc.toUpperCase();
-        let matchedCat = null;
-        if (descUpper.includes('ENOC') || descUpper.includes('EPPCO') || descUpper.includes('ADNOC')) {
-          matchedCat = categories.find((c) => c.name === 'Fuel');
-        } else if (descUpper.includes('MADINA') || descUpper.includes('LULU') || descUpper.includes('GROCERY') || descUpper.includes('CARREFOUR')) {
-          matchedCat = categories.find((c) => c.name === 'Groceries');
-        } else if (descUpper.includes('HOSPITAL') || descUpper.includes('ASTER') || descUpper.includes('PHARM') || descUpper.includes('CLINIC')) {
-          matchedCat = categories.find((c) => c.name === 'Health & Medical');
-        } else if (descUpper.includes('GAS') || descUpper.includes('UTILITY') || descUpper.includes('DEWA') || descUpper.includes('ELECTRIC')) {
-          matchedCat = categories.find((c) => c.name === 'Bills & Utilities');
-        } else if (descUpper.includes('FOOD') || descUpper.includes('RESTAU') || descUpper.includes('CAFE') || descUpper.includes('DINING') || descUpper.includes('MANDI') || descUpper.includes('KITCHEN') || descUpper.includes('PIZZA')) {
-          matchedCat = categories.find((c) => c.name === 'Food & Dining');
-        } else if (descUpper.includes('AIR') || descUpper.includes('HOTEL') || descUpper.includes('TRAVEL')) {
-          matchedCat = categories.find((c) => c.name === 'Travel & Lodging');
-        } else {
-          matchedCat = categories.find((c) => c.name === 'Other');
-        }
-
-        return {
-          id: idx,
-          is_included: parsedAmt > 0 && Boolean(rawDate),
-          is_installment: isInstallmentTransaction(rawDesc),
-          is_duplicate: false,
-          raw_date: rawDate,
-          edited_date: rawDate,
-          raw_description: rawDesc,
-          edited_description: rawDesc,
-          raw_amount: rawAmt,
-          edited_amount: parsedAmt,
-          edited_type: txType,
-          edited_category_id: matchedCat ? matchedCat.id : null,
-          suggested_category_name: matchedCat ? matchedCat.name : 'Other',
-          hash_fingerprint: `${selectedCardId}_${rawDate}_${parsedAmt}_${rawDesc.slice(0, 25)}`,
-        };
-      })
-      .filter((r) => r.edited_amount > 0 && r.edited_description);
-
+  const applyCustomColumnMapping = (dCol, descCol, aCol) => {
+    if (!previewData?.raw_rows?.length) return;
+    const updated = previewData.raw_rows.map((r, idx) => {
+      const rawDate = r[dCol] || '';
+      const rawDesc = r[descCol] || 'Transaction';
+      const rawAmtStr = String(r[aCol] || '0').replace(/[^0-9.\-]/g, '');
+      const parsedVal = parseFloat(rawAmtStr) || 0;
+      const prevRow = editableRows[idx] || {};
+      return {
+        ...prevRow,
+        id: idx,
+        is_included: prevRow.is_included ?? true,
+        is_installment: isInstallmentTransaction(rawDesc),
+        raw_date: rawDate,
+        edited_date: prevRow.edited_date || rawDate,
+        raw_description: rawDesc,
+        edited_description: rawDesc,
+        edited_amount: Math.abs(parsedVal),
+        edited_type: parsedVal < 0 ? 'credit' : prevRow.edited_type || 'debit',
+      };
+    });
     setEditableRows(updated);
   };
 
-  const handleCardChange = (newCardId) => {
-    setSelectedCardId(newCardId);
-    if (file) {
-      generatePreview(file, newCardId);
-    }
+  const updateRowField = (idx, field, value) => {
+    setEditableRows((prev) => prev.map((r, i) => (i === idx ? { ...r, [field]: value } : r)));
   };
 
-  // Row update helpers
-  const updateRowField = (index, field, value) => {
-    setEditableRows((prev) => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], [field]: value };
-      return updated;
-    });
+  const removeRowEntirely = (idx) => {
+    setEditableRows((prev) => prev.filter((_, i) => i !== idx));
   };
-
-  const toggleRowInclusion = (index) => {
-    setEditableRows((prev) => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], is_included: !updated[index].is_included };
-      return updated;
-    });
-  };
-
-  const removeRowEntirely = (index) => {
-    setEditableRows((prev) => prev.filter((_, i) => i !== index));
-  };
-
-  const toggleSelectAll = () => {
-    const allIncluded = editableRows.every((r) => r.is_included);
-    setEditableRows((prev) =>
-      prev.map((r) => ({
-        ...r,
-        is_included: !allIncluded,
-      }))
-    );
-  };
-
-  const excludeDuplicates = () => {
-    setEditableRows((prev) =>
-      prev.map((r) => ({
-        ...r,
-        is_included: r.is_duplicate ? false : r.is_included,
-      }))
-    );
-  };
-
-  const removeAllExcluded = () => {
-    setEditableRows((prev) => prev.filter((r) => r.is_included));
-  };
-
-  // Dynamic calculations based only on INCLUDED rows
-  const indexedRows = editableRows.map((row, idx) => ({ row, idx }));
-  const regularEntries = indexedRows.filter(({ row }) => !row.is_installment);
-  const installmentEntries = indexedRows.filter(({ row }) => row.is_installment);
 
   const includedRows = editableRows.filter((r) => r.is_included);
-  const includedInstallments = installmentEntries.filter(({ row }) => row.is_included);
-  const totalInstallments = includedInstallments.reduce(
-    (sum, { row }) => sum + (parseFloat(row.edited_amount) || 0),
-    0
-  );
-  const totalRegularDebits = regularEntries
-    .filter(({ row }) => row.is_included && row.edited_type === 'debit')
-    .reduce((sum, { row }) => sum + (parseFloat(row.edited_amount) || 0), 0);
-  const totalDebits = includedRows
-    .filter((r) => r.edited_type === 'debit')
-    .reduce((sum, r) => sum + (parseFloat(r.edited_amount) || 0), 0);
-  const totalCredits = includedRows
-    .filter((r) => r.edited_type === 'credit')
-    .reduce((sum, r) => sum + (parseFloat(r.edited_amount) || 0), 0);
-  const duplicateCount = includedRows.filter((r) => r.is_duplicate).length;
-  const newCount = includedRows.length - duplicateCount;
-  const excludedCount = editableRows.length - includedRows.length;
+  const regularEntries = editableRows
+    .map((row, idx) => ({ row, idx }))
+    .filter(({ row }) => !row.is_installment);
+  const installmentEntries = editableRows
+    .map((row, idx) => ({ row, idx }))
+    .filter(({ row }) => row.is_installment);
 
-  const toggleAllInstallments = () => {
-    const allInstallmentsIncluded = installmentEntries.every(({ row }) => row.is_included);
-    setEditableRows((prev) =>
-      prev.map((r) =>
-        r.is_installment ? { ...r, is_included: !allInstallmentsIncluded } : r
-      )
-    );
+  const toggleSelectAll = () => {
+    const allSelected = includedRows.length === editableRows.length;
+    setEditableRows((prev) => prev.map((r) => ({ ...r, is_included: !allSelected })));
   };
 
-  const renderEditableRow = (row, idx, isInstallment = false) => {
-    const progress = isInstallment
-      ? extractInstallmentProgress(row.edited_description || row.raw_description)
-      : null;
-
-    return (
-      <tr
-        key={idx}
-        className={`transition ${
-          !row.is_included
-            ? 'opacity-35 bg-slate-950/60 line-through'
-            : row.is_duplicate
-            ? 'bg-amber-950/15 hover:bg-slate-800/40'
-            : isInstallment
-            ? 'hover:bg-purple-900/20'
-            : 'hover:bg-slate-800/40'
-        }`}
-      >
-        {/* Checkbox */}
-        <td className="px-3 py-2.5 text-center">
-          <button
-            type="button"
-            onClick={() => toggleRowInclusion(idx)}
-            className="p-1 rounded text-slate-400 hover:text-white"
-            title={row.is_included ? 'Exclude this transaction' : 'Include this transaction'}
-          >
-            {row.is_included ? (
-              <CheckSquare className={`w-4 h-4 ${isInstallment ? 'text-purple-400' : 'text-emerald-400'}`} />
-            ) : (
-              <Square className="w-4 h-4 text-slate-600" />
-            )}
-          </button>
-        </td>
-
-        {/* Date (Editable) */}
-        <td className="px-3 py-2.5 whitespace-nowrap">
-          <input
-            type="text"
-            value={row.edited_date || ''}
-            disabled={!row.is_included}
-            onChange={(e) => updateRowField(idx, 'edited_date', e.target.value)}
-            className="bg-slate-800 border border-slate-700 focus:border-blue-500 rounded px-2 py-1 text-slate-200 font-mono text-xs w-28 focus:outline-none"
-            placeholder="YYYY-MM-DD"
-          />
-        </td>
-
-        {/* Merchant Description (Editable) */}
-        <td className="px-3 py-2.5">
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={row.edited_description || ''}
-              disabled={!row.is_included}
-              onChange={(e) => updateRowField(idx, 'edited_description', e.target.value)}
-              className="bg-slate-800 border border-slate-700 focus:border-blue-500 rounded px-2 py-1 text-white font-medium text-xs w-full focus:outline-none"
-              placeholder="Merchant name..."
-            />
-            {progress && (
-              <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono">
-                EMI {progress.label}
-              </span>
-            )}
-          </div>
-          {row.raw_description && row.raw_description !== row.edited_description && (
-            <span className="block text-[10px] text-slate-500 truncate mt-0.5 font-mono">
-              Raw: {row.raw_description}
-            </span>
-          )}
-        </td>
-
-        {/* Type Toggle (Debit vs Credit) */}
-        <td className="px-3 py-2.5 whitespace-nowrap">
-          <button
-            type="button"
-            disabled={!row.is_included}
-            onClick={() =>
-              updateRowField(
-                idx,
-                'edited_type',
-                row.edited_type === 'debit' ? 'credit' : 'debit'
-              )
-            }
-            className={`px-2 py-1 rounded text-[10px] font-bold uppercase transition ${
-              row.edited_type === 'credit'
-                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25'
-                : isInstallment
-                ? 'bg-purple-500/15 text-purple-300 border border-purple-500/30 hover:bg-purple-500/25'
-                : 'bg-blue-500/15 text-blue-400 border border-blue-500/30 hover:bg-blue-500/25'
-            }`}
-            title="Click to toggle Debit (Expense) or Credit (Payment/Refund)"
-          >
-            {row.edited_type}
-          </button>
-        </td>
-
-        {/* Amount (Editable) */}
-        <td className="px-3 py-2.5 whitespace-nowrap text-right">
-          <div className="flex items-center justify-end gap-1 font-mono">
-            <span className="text-slate-400 text-[10px]">
-              {row.edited_type === 'credit' ? '-' : '+'}AED
-            </span>
-            <input
-              type="number"
-              step="0.01"
-              disabled={!row.is_included}
-              value={row.edited_amount}
-              onChange={(e) => updateRowField(idx, 'edited_amount', parseFloat(e.target.value) || 0)}
-              className="bg-slate-800 border border-slate-700 focus:border-blue-500 rounded px-2 py-1 text-white font-mono font-bold text-xs w-24 text-right focus:outline-none"
-            />
-          </div>
-        </td>
-
-        {/* Category Selector */}
-        <td className="px-3 py-2.5 whitespace-nowrap">
-          <select
-            value={row.edited_category_id || ''}
-            disabled={!row.is_included}
-            onChange={(e) => {
-              if (e.target.value === '__new__') {
-                setAddCatRowIdx(idx);
-              } else {
-                updateRowField(idx, 'edited_category_id', e.target.value ? Number(e.target.value) : null);
-              }
-            }}
-            className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-blue-500 w-full"
-          >
-            <option value="">Uncategorized</option>
-            {categories.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-            <option value="__new__">+ Create New Category...</option>
-          </select>
-        </td>
-
-        {/* Delete / Remove Row Button */}
-        <td className="px-3 py-2.5 whitespace-nowrap text-center">
-          <button
-            type="button"
-            onClick={() => removeRowEntirely(idx)}
-            className="p-1 rounded text-slate-500 hover:text-red-400 hover:bg-red-500/10 transition"
-            title="Exclude & remove this row completely"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </td>
-      </tr>
+  const toggleAllInstallments = () => {
+    const allInc = installmentEntries.every(({ row }) => row.is_included);
+    setEditableRows((prev) =>
+      prev.map((r) => (r.is_installment ? { ...r, is_included: !allInc } : r))
     );
   };
 
@@ -673,9 +477,14 @@ export default function ImportStatement({
       };
 
       const result = await api.commitStatement(payload);
-      setSuccessMessage(
-        `Successfully imported ${result.imported_count} transactions (${result.skipped_duplicates} duplicates skipped) from ${result.filename}!`
-      );
+      const chosenCard = cards.find((c) => Number(c.id) === Number(selectedCardId));
+      setImportSuccess({
+        importedCount: result.imported_count,
+        skippedCount: result.skipped_duplicates,
+        cardLabel: chosenCard
+          ? `${chosenCard.bank} ${chosenCard.name} ending ${chosenCard.last4}`
+          : result.card_name || 'your card',
+      });
       setPreviewData(null);
       setEditableRows([]);
       setFile(null);
@@ -685,18 +494,10 @@ export default function ImportStatement({
       fetchPendingQueue();
       if (onImportSuccess) onImportSuccess();
     } catch (err) {
-      setError(err.message || 'Failed to import transactions');
+      setError(err.message || 'We could not save these transactions. Please try again.');
     } finally {
       setIsCommitting(false);
     }
-  };
-
-  // Double-confirmation modal state for statement rollback
-  const [rollbackTarget, setRollbackTarget] = useState(null);
-  const [isRollingBack, setIsRollingBack] = useState(false);
-
-  const handleDeleteHistory = (id, filename) => {
-    setRollbackTarget({ id, filename });
   };
 
   const confirmRollbackHistory = async () => {
@@ -705,72 +506,194 @@ export default function ImportStatement({
     try {
       await api.deleteStatement(rollbackTarget.id);
       setRollbackTarget(null);
+      setExpandedHistoryId(null);
       fetchHistory();
       if (onImportSuccess) onImportSuccess();
     } catch (err) {
-      alert(err.message || 'Failed to rollback statement');
+      setError(err.message || 'Could not remove that imported statement.');
     } finally {
       setIsRollingBack(false);
     }
   };
 
-  // Helper to load sample files
-  const loadSampleStatement = async (type) => {
-    setError('');
-    setSuccessMessage('');
-    try {
-      let sampleName = 'chase_statement_sample.csv';
-      if (type === 'amex') sampleName = 'amex_statement_sample.csv';
-      if (type === 'capital_one') sampleName = 'capital_one_statement_sample.xlsx';
-
-      const res = await fetch(`/sample_statements/${sampleName}`);
-      let blob;
-      if (res.ok) {
-        blob = await res.blob();
-      } else {
-        const csvText =
-          `Transaction Date,Post Date,Description,Category,Type,Amount,Memo\n` +
-          `11/01/2026,11/02/2026,UBER *TRIP 8291,Travel,Sale,-32.40,\n` +
-          `11/02/2026,11/03/2026,CHIPOTLE ONLINE 1024,Food & Drink,Sale,-16.85,\n` +
-          `11/04/2026,11/05/2026,SHELL OIL 57543201,Gas,Sale,-45.50,\n` +
-          `11/06/2026,11/07/2026,APPLE.COM/BILL,Shopping,Sale,-9.99,\n` +
-          `11/08/2026,11/09/2026,TRADER JOE'S #215,Groceries,Sale,-78.30,\n` +
-          `11/10/2026,11/11/2026,CVS/PHARMACY #0432,Health & Wellness,Sale,-24.15,\n` +
-          `11/12/2026,11/13/2026,AUTOMATIC PAYMENT - THANK YOU,Payment,Payment,500.00,\n` +
-          `11/14/2026,11/15/2026,TARGET STORE T-1823,Shopping,Sale,-68.90,\n` +
-          `11/15/2026,11/16/2026,STARBUCKS STORE #0884,Food & Drink,Sale,-6.75,`;
-        blob = new Blob([csvText], { type: 'text/csv' });
-      }
-
-      const sampleFile = new File([blob], sampleName, { type: blob.type });
-      setFile(sampleFile);
-      generatePreview(sampleFile, selectedCardId);
-    } catch (e) {
-      console.error(e);
-      setError('Could not load sample statement');
-    }
+  const renderEditableRow = (row, idx, isInstallmentRow) => {
+    const progress = isInstallmentRow ? extractInstallmentProgress(row.edited_description) : null;
+    return (
+      <tr key={row.id} className={row.is_included ? 'hover:bg-slate-800/30' : 'opacity-45 bg-slate-950/40'}>
+        <td className="px-3 py-2.5 text-center">
+          <button
+            type="button"
+            onClick={() => updateRowField(idx, 'is_included', !row.is_included)}
+            className="text-slate-300 hover:text-white"
+            aria-label={row.is_included ? 'Exclude transaction' : 'Include transaction'}
+          >
+            {row.is_included ? (
+              <CheckSquare className="w-4 h-4 text-blue-400" />
+            ) : (
+              <Square className="w-4 h-4 text-slate-600" />
+            )}
+          </button>
+        </td>
+        <td className="px-3 py-2.5 whitespace-nowrap">
+          <input
+            type="date"
+            disabled={!row.is_included}
+            value={row.edited_date || ''}
+            onChange={(e) => updateRowField(idx, 'edited_date', e.target.value)}
+            className="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-[13px] text-white"
+          />
+        </td>
+        <td className="px-3 py-2.5 min-w-[200px]">
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              disabled={!row.is_included}
+              value={row.edited_description}
+              onChange={(e) => updateRowField(idx, 'edited_description', e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1 text-[13px] text-white"
+            />
+            {progress && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30 shrink-0">
+                {progress.current}/{progress.total}
+              </span>
+            )}
+            {row.is_duplicate && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                Duplicate
+              </span>
+            )}
+          </div>
+        </td>
+        <td className="px-3 py-2.5 whitespace-nowrap">
+          <button
+            type="button"
+            disabled={!row.is_included}
+            onClick={() =>
+              updateRowField(idx, 'edited_type', row.edited_type === 'credit' ? 'debit' : 'credit')
+            }
+            className={`px-2.5 py-1 rounded-lg text-[12px] font-semibold border ${
+              row.edited_type === 'credit'
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                : 'bg-slate-800 text-slate-200 border-slate-700'
+            }`}
+          >
+            {row.edited_type === 'credit' ? 'Payment / Credit' : 'Purchase / Charge'}
+          </button>
+        </td>
+        <td className="px-3 py-2.5 whitespace-nowrap text-right">
+          <input
+            type="number"
+            step="0.01"
+            disabled={!row.is_included}
+            value={row.edited_amount}
+            onChange={(e) => updateRowField(idx, 'edited_amount', parseFloat(e.target.value) || 0)}
+            className="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono font-bold text-[13px] w-24 text-right"
+          />
+        </td>
+        <td className="px-3 py-2.5 whitespace-nowrap">
+          <select
+            value={row.edited_category_id || ''}
+            disabled={!row.is_included}
+            onChange={(e) => {
+              if (e.target.value === '__new__') {
+                setAddCatRowIdx(idx);
+              } else {
+                updateRowField(idx, 'edited_category_id', e.target.value ? Number(e.target.value) : null);
+              }
+            }}
+            className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1 text-[13px] text-white w-full"
+          >
+            <option value="">Uncategorised</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+            <option value="__new__">+ New Category...</option>
+          </select>
+        </td>
+        <td className="px-3 py-2.5 text-center">
+          <button
+            type="button"
+            onClick={() => removeRowEntirely(idx)}
+            className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10"
+            aria-label="Remove row"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </td>
+      </tr>
+    );
   };
 
-  const getFormatIcon = (fmt) => {
-    if (fmt === 'pdf') return <FileText className="w-5 h-5 text-red-400" />;
-    if (fmt === 'xlsx' || fmt === 'xls') return <FileSpreadsheet className="w-5 h-5 text-emerald-400" />;
-    return <FileCheck className="w-5 h-5 text-blue-400" />;
-  };
+  const selectedCard = cards.find((c) => Number(c.id) === Number(selectedCardId));
+  const needsCardSelection = Boolean(previewData && !selectedCardId);
 
   return (
-    <div className="space-y-8 max-w-7xl mx-auto">
-      {/* Header */}
+    <div className="space-y-6 max-w-5xl mx-auto">
+      {/* Page Heading */}
       <div>
-        <h1 className="text-2xl font-bold text-white tracking-tight">Import Card Statements</h1>
-        <p className="text-slate-400 text-sm mt-1">
-          Universal multi-bank statement importer (CSV, Excel, PDF). Supports any bank, column mapping overrides, inline corrections, and row exclusions.
+        <h1 className="text-[26px] sm:text-[28px] font-bold text-white tracking-tight">
+          Import Statements
+        </h1>
+        <p className="text-[15px] text-slate-400 mt-1">
+          Add your credit card statements by uploading a file or forwarding your bank email.
         </p>
       </div>
 
+      {/* Three Simple Tabs */}
+      <div
+        role="tablist"
+        aria-label="Import Statements sections"
+        className="flex items-center gap-2 border-b border-slate-800 overflow-x-auto pb-px"
+      >
+        {[
+          { id: 'upload', label: 'Upload Statement', icon: UploadCloud },
+          {
+            id: 'email',
+            label: 'Import by Email',
+            icon: Mail,
+            badge: pendingQueue.length > 0 ? pendingQueue.length : null,
+          },
+          {
+            id: 'history',
+            label: 'Import History',
+            icon: History,
+            badge: history.length > 0 ? history.length : null,
+          },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 text-[15px] font-semibold border-b-2 whitespace-nowrap transition ${
+                active
+                  ? 'border-blue-500 text-white'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{tab.label}</span>
+              {tab.badge ? (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/20 text-blue-300">
+                  {tab.badge}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Customer-friendly Error Banner */}
       {error && (
-        <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-sm">
-          <div className="flex items-center gap-3">
-            <AlertCircle className="w-5 h-5 shrink-0" />
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-rose-500/10 border border-rose-500/30 rounded-2xl text-rose-200 text-[14px]">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
           <button
@@ -780,7 +703,7 @@ export default function ImportStatement({
                 isOpen: true,
                 context: {
                   cardId: selectedCard?.id || null,
-                  bankName: selectedCard?.bank || selectedCard?.name || '',
+                  bankName: selectedCard?.bank || previewData?.detected_bank || '',
                   filename: file?.name || '',
                   detectedFormat: file?.name?.split('.').pop()?.toLowerCase() || 'pdf',
                   issueType: 'missing_transactions',
@@ -788,934 +711,922 @@ export default function ImportStatement({
                 },
               })
             }
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-xs font-semibold shrink-0 transition"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[13px] font-semibold shrink-0"
           >
             <Flag className="w-3.5 h-3.5" />
-            <span>Report Parsing Issue</span>
+            <span>Report a problem</span>
           </button>
         </div>
       )}
 
-      {successMessage && (
-        <div className="flex items-center gap-3 p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-400 text-sm">
-          <CheckCircle2 className="w-5 h-5 shrink-0" />
-          <span>{successMessage}</span>
-        </div>
-      )}
-
-      {/* Pending Email Statements — Review Queue (shown first only when statements are waiting) */}
-      {pendingQueue.length > 0 && (
-        <div className="bg-slate-900 border border-indigo-500/35 rounded-2xl p-6 shadow-xl space-y-4">
+      {/* Statements Waiting for Review (shown cleanly whenever emailed statements have arrived) */}
+      {pendingQueue.length > 0 && activeTab !== 'history' && !previewData && (
+        <section className="bg-slate-900 border border-blue-500/35 rounded-2xl p-5 shadow-lg space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="p-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
-                <Mail className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-base font-bold text-white">Pending Email Statements — Review Queue</h2>
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/35">
-                    {pendingQueue.length} waiting
-                  </span>
-                </div>
-                <p className="text-xs text-slate-400">
-                  Automatically fetched from Gmail, unlocked with saved passwords, and staged here for 1-click review before committing.
-                </p>
-              </div>
+            <div>
+              <h2 className="text-[18px] font-bold text-white flex items-center gap-2">
+                <span>Statements to Review</span>
+                <span className="px-2.5 py-0.5 rounded-full text-[12px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                  {pendingQueue.length} waiting
+                </span>
+              </h2>
+              <p className="text-[14px] text-slate-400 mt-0.5">
+                These statements arrived by email and are waiting for your review before being added to your account.
+              </p>
             </div>
             <button
               type="button"
               onClick={fetchPendingQueue}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white transition"
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[13px] font-semibold"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Refresh Queue</span>
+              <span>Refresh</span>
             </button>
           </div>
 
           <div className="space-y-3">
             {pendingQueue.map((item) => {
+              const badge = PENDING_STATUS_BADGE[item.status] || PENDING_STATUS_BADGE.ready;
               const chosenCardId = pendingCardOverrides[item.id] || item.card_id || '';
-              const isActive = activePendingId === item.id;
               return (
                 <div
                   key={item.id}
-                  className={`rounded-xl border p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition ${
-                    isActive
-                      ? 'bg-indigo-950/35 border-indigo-400/50'
-                      : 'bg-slate-800/40 border-slate-700/70 hover:border-slate-600'
-                  }`}
+                  className="rounded-xl bg-slate-950/60 border border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
-                  <div className="space-y-1.5 min-w-0">
+                  <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-white truncate">{item.filename}</span>
-                      {item.status === 'ready' ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                          Ready · {item.total_parsed} txns
-                        </span>
-                      ) : item.status === 'needs_password' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/35">
-                          <Lock className="w-3 h-3" />
-                          Password Needed
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                          Select Card
-                        </span>
-                      )}
-                      {item.statement_total_due > 0 && (
-                        <span className="text-[11px] font-mono text-amber-300 font-semibold">
-                          Due: AED {Number(item.statement_total_due).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                        </span>
-                      )}
+                      <span className="text-[15px] font-bold text-white truncate">
+                        {item.card_bank && item.card_name
+                          ? `${item.card_bank} ${item.card_name} ending ${item.card_last4}`
+                          : item.email_subject || 'Statement waiting for review'}
+                      </span>
+                      <span className={`px-2.5 py-0.5 rounded-full text-[12px] font-semibold border ${badge.cls}`}>
+                        {badge.label}
+                      </span>
                     </div>
-                    <p className="text-xs text-slate-300 truncate">
-                      {item.email_subject || 'Emailed Credit Card Statement'}
-                    </p>
-                    <p className="text-[11px] text-slate-400 font-mono truncate">
-                      From: {item.email_sender || 'Gmail'} {item.email_date ? `· ${item.email_date}` : ''}
-                      {item.status === 'ready' && item.total_debits > 0
-                        ? ` · Debits: AED ${Number(item.total_debits).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
-                        : ''}
+                    <p className="text-[13px] text-slate-400 truncate">
+                      {item.total_parsed > 0 ? `${item.total_parsed} transactions found` : 'Open to check transactions'}
+                      {item.email_date ? ` · Received ${item.email_date}` : ''}
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                    <select
-                      value={chosenCardId}
-                      onChange={(e) =>
-                        setPendingCardOverrides((prev) => ({
-                          ...prev,
-                          [item.id]: Number(e.target.value),
-                        }))
-                      }
-                      className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                    >
-                      <option value="">Choose card...</option>
-                      {cards.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.bank} - {c.name} (*{c.last4})
-                        </option>
-                      ))}
-                    </select>
-
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {!item.card_id && (
+                      <select
+                        value={chosenCardId}
+                        onChange={(e) =>
+                          setPendingCardOverrides((prev) => ({ ...prev, [item.id]: e.target.value }))
+                        }
+                        aria-label="Choose card for emailed statement"
+                        className="min-h-[40px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-[13px] text-white"
+                      >
+                        <option value="">Choose card...</option>
+                        {activeCards.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.bank} {c.name} (•••• {c.last4})
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleReviewPending(item)}
-                      disabled={isLoadingPreview || !chosenCardId}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow transition disabled:opacity-50"
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[14px] font-semibold"
                     >
-                      {item.status === 'needs_password' ? (
-                        <>
-                          <Lock className="w-3.5 h-3.5" />
-                          <span>Unlock &amp; Review</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Review &amp; Import</span>
-                        </>
-                      )}
+                      {item.status === 'needs_password' ? 'Enter Password' : 'Review Statement'}
                     </button>
-
                     <button
                       type="button"
                       onClick={() => handleDismissPending(item.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-red-500/20 border border-slate-700 hover:border-red-500/40 text-slate-400 hover:text-red-300 text-xs font-semibold transition"
-                      title="Dismiss this email statement from the queue"
+                      className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[13px] font-semibold"
                     >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>Dismiss</span>
+                      Dismiss
                     </button>
                   </div>
                 </div>
               );
             })}
           </div>
-        </div>
+        </section>
       )}
 
-      {/* Upload Box Card */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-          {/* Left: Card Selection & Instructions */}
-          <div className="space-y-4">
-            <div>
-              <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
-                1. Select Credit Card
-              </label>
-              <select
-                value={selectedCardId}
-                onChange={(e) => handleCardChange(Number(e.target.value))}
-                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-sm font-medium text-white focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-              >
-                {cards.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.bank} - {c.name} (*{c.last4}) {c.has_saved_password ? '🔒' : ''}
-                  </option>
-                ))}
-              </select>
-
-              {selectedCard && (
-                <div
-                  className={`mt-2.5 flex items-center gap-2 px-3 py-2 rounded-xl text-[11px] border ${
-                    selectedCard.has_saved_password
-                      ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
-                      : 'bg-slate-800/60 border-slate-700/60 text-slate-400'
-                  }`}
-                >
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {selectedCard.has_saved_password
-                      ? 'Saved password active — protected PDF statements will unlock automatically.'
-                      : 'No saved password yet — entering a PDF password will save it automatically for this card.'}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="p-4 bg-slate-800/50 border border-slate-700/60 rounded-xl space-y-2">
-              <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                Universal Bank Support
-              </h4>
-              <ul className="text-xs text-slate-400 space-y-1.5 list-disc list-inside">
-                <li><strong className="text-slate-200">PDF E-Statements</strong> (UAE, US, UK, Global banks with Dr/Cr or +/-)</li>
-                <li><strong className="text-slate-200">CSV Statements</strong> (Chase, Amex, Apple, Citi, Capital One, Generic)</li>
-                <li><strong className="text-slate-200">Excel Files</strong> (.xlsx, .xls spreadsheets)</li>
-              </ul>
-            </div>
-
-            <div>
-              <span className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
-                Quick Sample Statements
-              </span>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => loadSampleStatement('chase')}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition"
-                >
-                  Chase CSV Sample
-                </button>
-                <button
-                  type="button"
-                  onClick={() => loadSampleStatement('amex')}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition"
-                >
-                  Amex CSV Sample
-                </button>
+      {/* ============================================================
+          TAB 1: UPLOAD STATEMENT (DEFAULT)
+         ============================================================ */}
+      {activeTab === 'upload' && (
+        <div className="space-y-6">
+          {/* Post-Import Success View */}
+          {importSuccess && !previewData && (
+            <div className="bg-slate-900 border border-emerald-500/35 rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-xl">
+              <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-8 h-8" />
               </div>
-            </div>
-          </div>
-
-          {/* Right: Drag and Drop Area */}
-          <div className="lg:col-span-2">
-            <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
-              2. Upload Statement File
-            </label>
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragging(true);
-              }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={handleFileDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`border-2 border-dashed rounded-2xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-all min-h-[220px] ${
-                isDragging
-                  ? 'border-blue-500 bg-blue-500/10 scale-101'
-                  : 'border-slate-700 hover:border-slate-500 bg-slate-800/40 hover:bg-slate-800/70'
-              }`}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".csv,.xlsx,.xls,.pdf,.txt"
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files?.[0]) handleFileSelected(e.target.files[0]);
-                }}
-              />
-
-              <div className="w-14 h-14 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-400 flex items-center justify-center mb-3 shadow-inner">
-                {isLoadingPreview ? (
-                  <RefreshCw className="w-7 h-7 animate-spin" />
-                ) : (
-                  <UploadCloud className="w-7 h-7" />
-                )}
-              </div>
-
-              {isLoadingPreview ? (
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-white">Analyzing Statement...</p>
-                  <p className="text-xs text-slate-400">Isolating transactions table, detecting columns & merchants</p>
-                </div>
-              ) : file ? (
-                <div className="space-y-1">
-                  <p className="text-sm font-bold text-white flex items-center justify-center gap-2">
-                    {getFormatIcon(file.name.split('.').pop())}
-                    <span>{file.name}</span>
-                  </p>
-                  <p className="text-xs text-slate-400">
-                    {(file.size / 1024).toFixed(1)} KB • Click or drop another to replace
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-white">
-                    Drop your statement here, or <span className="text-blue-400 underline">browse</span>
-                  </p>
-                  <p className="text-xs text-slate-400">Supports PDF, CSV, and Excel (.xlsx) statements from any bank</p>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Optional Auto-Import from Email (Collapsed by default so manual upload stays clean & simple) */}
-      <EmailIngestionCard
-        onQueueUpdated={() => {
-          fetchPendingQueue();
-          if (onImportSuccess) onImportSuccess();
-        }}
-      />
-
-      {/* Password Required Modal */}
-      {showPasswordModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center">
-                <Lock className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-white">Password Protected Statement</h3>
-                <p className="text-xs text-slate-400 mt-0.5">Enter the document password to decrypt and preview</p>
-              </div>
-            </div>
-
-            <form onSubmit={handlePasswordSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Statement Password
-                </label>
-                <input
-                  type="password"
-                  autoFocus
-                  placeholder="e.g. DDMMYYYY, Mother's name, or bank PIN"
-                  value={pdfPassword}
-                  onChange={(e) => {
-                    setPdfPassword(e.target.value);
-                    setPasswordError('');
-                  }}
-                  className="w-full bg-slate-950 border border-slate-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition"
-                />
-                <p className="text-[11px] text-slate-400 mt-1.5">
-                  Tip: Many banks use your Date of Birth (e.g. DDMMYYYY) or Mother's Maiden Name as the default statement password.
+              <div className="space-y-1.5">
+                <h2 className="text-[22px] font-bold text-white">Statement imported successfully.</h2>
+                <p className="text-[15px] text-slate-300">
+                  Added <strong>{importSuccess.importedCount}</strong>{' '}
+                  {importSuccess.importedCount === 1 ? 'transaction' : 'transactions'} to{' '}
+                  <strong>{importSuccess.cardLabel}</strong>
+                  {importSuccess.skippedCount > 0
+                    ? ` (${importSuccess.skippedCount} already imported and skipped).`
+                    : '.'}
                 </p>
-                <div className="mt-2.5 flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    id="savePasswordCheckbox"
-                    checked={savePassword}
-                    onChange={(e) => setSavePassword(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded text-blue-600 bg-slate-900 border-slate-700 focus:ring-0 cursor-pointer"
-                  />
-                  <label htmlFor="savePasswordCheckbox" className="text-xs text-slate-300 cursor-pointer select-none">
-                    Remember password for this card (auto-unlock future statements)
-                  </label>
-                </div>
-                {passwordError && (
-                  <p className="text-xs font-semibold text-rose-400 mt-2 flex items-center gap-1.5">
-                    <AlertCircle className="w-3.5 h-3.5" />
-                    <span>{passwordError}</span>
-                  </p>
-                )}
               </div>
-
-              <div className="flex items-center justify-end gap-3 pt-2">
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                {onNavigateDashboard && (
+                  <button
+                    type="button"
+                    onClick={onNavigateDashboard}
+                    className="inline-flex items-center gap-2 min-h-[46px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[15px] font-semibold transition"
+                  >
+                    <span>View Dashboard</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
-                    setShowPasswordModal(false);
-                    setPdfPassword('');
-                    setPasswordError('');
+                    setImportSuccess(null);
+                    setPreviewData(null);
                     setFile(null);
-                    if (fileInputRef.current) fileInputRef.current.value = '';
                   }}
-                  className="px-4 py-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-semibold transition"
+                  className="inline-flex items-center gap-2 min-h-[46px] px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[15px] font-semibold transition"
                 >
-                  Cancel
+                  <span>Import Another Statement</span>
                 </button>
                 <button
-                  type="submit"
-                  disabled={isLoadingPreview || !pdfPassword}
-                  className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-lg shadow-blue-600/25 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                  type="button"
+                  onClick={() => {
+                    setImportSuccess(null);
+                    setActiveTab('email');
+                  }}
+                  className="inline-flex items-center gap-2 min-h-[46px] px-5 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[15px] font-semibold transition"
                 >
-                  {isLoadingPreview ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Unlocking...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-4 h-4" />
-                      <span>Unlock & Preview</span>
-                    </>
-                  )}
+                  <Mail className="w-4 h-4 text-blue-400" />
+                  <span>Set Up Email Import</span>
                 </button>
               </div>
-            </form>
+            </div>
+          )}
+
+          {/* Large Simple Upload Dropzone */}
+          {!previewData && !importSuccess && (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={handleFileDrop}
+                className={`rounded-2xl border-2 border-dashed p-8 sm:p-12 text-center transition ${
+                  isDragging
+                    ? 'border-blue-400 bg-blue-500/10'
+                    : 'border-slate-700 bg-slate-950/50 hover:border-slate-600'
+                }`}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.csv,.xlsx,.xls,.txt"
+                  onChange={(e) => {
+                    if (e.target.files?.[0]) handleFileSelected(e.target.files[0]);
+                  }}
+                  className="hidden"
+                />
+                <div className="w-16 h-16 rounded-2xl bg-blue-600/15 border border-blue-500/30 text-blue-400 flex items-center justify-center mx-auto mb-5">
+                  <UploadCloud className="w-8 h-8" />
+                </div>
+                <h2 className="text-[22px] sm:text-[24px] font-bold text-white">
+                  Upload your credit card statement
+                </h2>
+                <p className="text-[15px] text-slate-400 mt-2 max-w-md mx-auto">
+                  Choose your PDF, Excel or CSV statement.
+                </p>
+
+                <div className="flex flex-wrap items-center justify-center gap-3 mt-6">
+                  <button
+                    type="button"
+                    disabled={isLoadingPreview}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[15px] font-bold shadow-lg shadow-blue-600/20 transition disabled:opacity-50"
+                  >
+                    <UploadCloud className="w-5 h-5" />
+                    <span>{isLoadingPreview ? 'Reading statement...' : 'Choose File'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isLoadingPreview}
+                    onClick={handleTrySample}
+                    className="inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[15px] font-semibold transition"
+                  >
+                    <Sparkles className="w-4 h-4 text-blue-400" />
+                    <span>Try a Sample</span>
+                  </button>
+                </div>
+
+                <p className="text-[13px] text-slate-500 mt-4">
+                  Or drag and drop your statement anywhere in this box. We&apos;ll identify your card automatically when possible.
+                </p>
+
+                <div className="mt-5 pt-4 border-t border-slate-800/80 flex flex-wrap items-center justify-center gap-4 text-[14px]">
+                  <button
+                    type="button"
+                    onClick={() => setShowBanksModal(true)}
+                    className="inline-flex items-center gap-1.5 text-blue-400 hover:text-blue-300 font-semibold"
+                  >
+                    <Building2 className="w-4 h-4" />
+                    <span>Supported Banks</span>
+                  </button>
+                  <span className="text-slate-700 hidden sm:inline">•</span>
+                  <a
+                    href="/bank-statement-to-excel"
+                    onClick={(e) => {
+                      if (onOpenFreeConverter) {
+                        e.preventDefault();
+                        onOpenFreeConverter();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 text-emerald-400 hover:text-emerald-300 font-semibold"
+                  >
+                    <FileText className="w-4 h-4" />
+                    <span>Just need Excel? Use our free converter.</span>
+                  </a>
+                </div>
+              </div>
+
+              {/* Concise Honest Privacy Disclosure */}
+              <div className="flex items-start gap-2.5 text-[13px] text-slate-400 px-1">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <p>
+                  Uploaded statements are read privately in memory and are never saved on our servers. Only the transactions you confirm are added to your account.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Simple Post-Upload Statement Review Card */}
+          {previewData && (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xl space-y-6">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-[20px] font-bold text-white">Review Your Statement</h2>
+                  <p className="text-[14px] text-slate-400 mt-0.5">
+                    Check the summary below, then confirm to save your transactions.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewData(null);
+                    setEditableRows([]);
+                    setFile(null);
+                    setActivePendingId(null);
+                    if (fileInputRef.current) fileInputRef.current.value = '';
+                  }}
+                  className="text-[13px] font-semibold text-slate-400 hover:text-white"
+                >
+                  Cancel &amp; Upload Another
+                </button>
+              </div>
+
+              {/* Automatic Card Match / Required Card Confirmation */}
+              <div
+                className={`rounded-2xl p-4 border space-y-3 ${
+                  needsCardSelection
+                    ? 'bg-amber-500/10 border-amber-500/35'
+                    : 'bg-slate-950/70 border-slate-800'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <span className="text-[13px] font-semibold text-slate-400 block">Credit Card</span>
+                    {selectedCard ? (
+                      <span className="text-[16px] font-bold text-white">
+                        {selectedCard.bank} {selectedCard.name} ending {selectedCard.last4}
+                      </span>
+                    ) : (
+                      <span className="text-[16px] font-bold text-amber-200">
+                        Please choose which card this statement belongs to
+                      </span>
+                    )}
+                    {previewData.card_match_reason && (
+                      <p className="text-[13px] text-slate-400 mt-0.5">{previewData.card_match_reason}</p>
+                    )}
+                  </div>
+
+                  <div className="sm:w-72 shrink-0">
+                    <select
+                      aria-label="Select credit card for this statement"
+                      value={selectedCardId}
+                      onChange={(e) => handleCardConfirmChange(e.target.value)}
+                      className="w-full min-h-[42px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-[14px] text-white"
+                    >
+                      <option value="">Choose your credit card...</option>
+                      {activeCards.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.bank} {c.name} (•••• {c.last4})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Clean Review Summary Metrics */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-4">
+                  <span className="text-[12px] font-semibold text-slate-400 block">Statement Period</span>
+                  <span className="text-[15px] font-bold text-white block mt-1">
+                    {formatStatementPeriod(
+                      previewData.statement_period_start,
+                      previewData.statement_period_end
+                    )}
+                  </span>
+                  {previewData.statement_due_date && (
+                    <span className="text-[12px] text-amber-300 block mt-0.5">
+                      Due {formatShortDate(previewData.statement_due_date)}
+                    </span>
+                  )}
+                </div>
+                <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-4">
+                  <span className="text-[12px] font-semibold text-slate-400 block">Transactions</span>
+                  <span className="text-[20px] font-bold text-white tabular-nums block mt-1">
+                    {previewData.total_parsed}
+                  </span>
+                  <span className="text-[12px] text-slate-400 block mt-0.5">
+                    {previewData.duplicate_status === 'all_duplicates'
+                      ? 'Already imported'
+                      : previewData.duplicate_count > 0
+                      ? `${previewData.duplicate_count} duplicates skipped`
+                      : 'All new'}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-4">
+                  <span className="text-[12px] font-semibold text-slate-400 block">Purchases</span>
+                  <span className="text-[18px] font-bold text-white tabular-nums block mt-1">
+                    {formatAed(previewData.purchases_total_aed)}
+                  </span>
+                  <span className="text-[12px] text-slate-400 block mt-0.5">
+                    Charges: {formatAed(previewData.bank_charges_total_aed)}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-4">
+                  <span className="text-[12px] font-semibold text-slate-400 block">Payments &amp; Credits</span>
+                  <span className="text-[18px] font-bold text-emerald-400 tabular-nums block mt-1">
+                    {formatAed(previewData.payments_total_aed)}
+                  </span>
+                  <span className="text-[12px] text-slate-400 block mt-0.5">
+                    {previewData.reconciliation_status === 'matched'
+                      ? 'Totals verified'
+                      : previewData.reconciliation_status === 'variance'
+                      ? 'Check summary difference'
+                      : 'Ready for review'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Honest Reconciliation / Duplicate Notice */}
+              {previewData.reconciliation_note && (
+                <div
+                  className={`rounded-xl px-4 py-3 text-[14px] border flex items-start gap-2.5 ${
+                    previewData.reconciliation_status === 'matched'
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                      : previewData.reconciliation_status === 'variance'
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-100'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-300'
+                  }`}
+                >
+                  {previewData.reconciliation_status === 'matched' ? (
+                    <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                  )}
+                  <span>{previewData.reconciliation_note}</span>
+                </div>
+              )}
+
+              {previewData.duplicate_status === 'all_duplicates' && (
+                <div className="rounded-xl px-4 py-3 text-[14px] bg-amber-500/10 border border-amber-500/30 text-amber-100">
+                  All {previewData.total_parsed} transactions in this file have already been imported for this card. You can open Review Transactions if you want to check individual entries.
+                </div>
+              )}
+
+              {/* Primary Review & Confirm Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowTransactionsTable((v) => !v)}
+                    className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-[14px] font-semibold transition"
+                  >
+                    {showTransactionsTable ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    <span>{showTransactionsTable ? 'Hide Transactions' : 'Review Transactions'}</span>
+                  </button>
+
+                  {previewData.needs_column_mapping && (
+                    <button
+                      type="button"
+                      onClick={() => setShowColumnMapper((v) => !v)}
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[13px] font-semibold"
+                    >
+                      <SlidersHorizontal className="w-4 h-4" />
+                      <span>Match statement columns</span>
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isCommitting || needsCardSelection || includedRows.length === 0}
+                  onClick={handleCommitImport}
+                  className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[15px] font-bold shadow-lg shadow-emerald-600/20 transition disabled:opacity-45"
+                >
+                  <CheckCircle2 className="w-5 h-5" />
+                  <span>
+                    {isCommitting
+                      ? 'Importing...'
+                      : `Confirm Import (${includedRows.length})`}
+                  </span>
+                </button>
+              </div>
+
+              {/* Contextual Column Matcher (ONLY shown if needed & expanded) */}
+              {showColumnMapper && previewData.raw_headers?.length > 0 && (
+                <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-4 space-y-3">
+                  <h3 className="text-[14px] font-bold text-white">Match statement columns</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px]">
+                    <div>
+                      <label className="block text-slate-400 mb-1">Date column</label>
+                      <select
+                        value={mappedDateCol}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setMappedDateCol(v);
+                          applyCustomColumnMapping(v, mappedDescCol, mappedAmtCol);
+                        }}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+                      >
+                        {previewData.raw_headers.map((h, i) => (
+                          <option key={i} value={i}>
+                            {h || `Column ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">Merchant / description column</label>
+                      <select
+                        value={mappedDescCol}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setMappedDescCol(v);
+                          applyCustomColumnMapping(mappedDateCol, v, mappedAmtCol);
+                        }}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+                      >
+                        {previewData.raw_headers.map((h, i) => (
+                          <option key={i} value={i}>
+                            {h || `Column ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">Amount column</label>
+                      <select
+                        value={mappedAmtCol}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setMappedAmtCol(v);
+                          applyCustomColumnMapping(mappedDateCol, mappedDescCol, v);
+                        }}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+                      >
+                        {previewData.raw_headers.map((h, i) => (
+                          <option key={i} value={i}>
+                            {h || `Column ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Expandable Editable Transactions Table + Dedicated Purple Installments Section */}
+              {showTransactionsTable && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                    <button
+                      type="button"
+                      onClick={toggleSelectAll}
+                      className="inline-flex items-center gap-1.5 font-semibold text-slate-300 hover:text-white"
+                    >
+                      {includedRows.length === editableRows.length ? (
+                        <CheckSquare className="w-4 h-4 text-blue-400" />
+                      ) : (
+                        <Square className="w-4 h-4 text-slate-500" />
+                      )}
+                      <span>
+                        {includedRows.length} of {editableRows.length} transactions selected
+                      </span>
+                    </button>
+                  </div>
+
+                  {regularEntries.length > 0 && (
+                    <div className="border border-slate-800 rounded-xl overflow-hidden">
+                      <div className="max-h-[420px] overflow-auto">
+                        <table className="w-full text-left text-[13px]">
+                          <thead className="bg-slate-950/90 sticky top-0 text-slate-400 text-[11px] uppercase border-b border-slate-800">
+                            <tr>
+                              <th className="px-3 py-2.5 text-center">Keep</th>
+                              <th className="px-3 py-2.5">Date</th>
+                              <th className="px-3 py-2.5">Merchant</th>
+                              <th className="px-3 py-2.5">Type</th>
+                              <th className="px-3 py-2.5 text-right">Amount (AED)</th>
+                              <th className="px-3 py-2.5">Category</th>
+                              <th className="px-3 py-2.5 text-center">Remove</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800">
+                            {regularEntries.map(({ row, idx }) => renderEditableRow(row, idx, false))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Preserved Dedicated Purple Installment Plans & EMIs Section */}
+                  {installmentEntries.length > 0 && (
+                    <div className="border border-purple-500/35 bg-purple-950/15 rounded-xl overflow-hidden">
+                      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-purple-950/40 border-b border-purple-500/25">
+                        <div className="flex items-center gap-2">
+                          <CalendarClock className="w-4 h-4 text-purple-300" />
+                          <h3 className="text-[14px] font-bold text-white">
+                            Installment Plans &amp; EMIs ({installmentEntries.length})
+                          </h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={toggleAllInstallments}
+                          className="px-3 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 border border-purple-500/30 text-[12px] font-semibold"
+                        >
+                          {installmentEntries.every(({ row }) => row.is_included)
+                            ? 'Uncheck Installments'
+                            : 'Select Installments'}
+                        </button>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-[13px]">
+                          <tbody className="divide-y divide-purple-500/15">
+                            {installmentEntries.map(({ row, idx }) => renderEditableRow(row, idx, true))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ============================================================
+          TAB 2: IMPORT BY EMAIL
+         ============================================================ */}
+      {activeTab === 'email' && (
+        <ImportEmailTab
+          onCheckStatements={fetchPendingQueue}
+          onOpenAccountSettings={onOpenAccountSettings}
+        />
+      )}
+
+      {/* ============================================================
+          TAB 3: IMPORT HISTORY
+         ============================================================ */}
+      {activeTab === 'history' && (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xl space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[20px] font-bold text-white">Import History</h2>
+              <p className="text-[14px] text-slate-400">
+                Review past statements, check overlapping periods, or safely remove an import.
+              </p>
+            </div>
+            <span className="text-[13px] font-semibold text-slate-400">
+              {history.length} {history.length === 1 ? 'statement' : 'statements'}
+            </span>
+          </div>
+
+          {isLoadingHistory ? (
+            <div className="py-10 text-center text-[14px] text-slate-400">Loading import history...</div>
+          ) : history.length === 0 ? (
+            <div className="py-10 text-center rounded-2xl border border-dashed border-slate-800 space-y-3">
+              <p className="text-[15px] text-slate-400">You haven&apos;t imported any statements yet.</p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('upload')}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[14px] font-semibold"
+              >
+                Upload Your First Statement
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {history.map((item) => {
+                const stBadge = IMPORT_STATUS_BADGE[item.import_status] || IMPORT_STATUS_BADGE.imported;
+                const isExpanded = expandedHistoryId === item.id;
+                const cardTitle =
+                  item.card_bank && item.card_name
+                    ? `${item.card_bank} ${item.card_name}${item.card_last4 ? ` ending ${item.card_last4}` : ''}`
+                    : item.card_name || 'Credit Card';
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-2xl bg-slate-950/60 border border-slate-800 p-4 space-y-3"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[16px] font-bold text-white">{cardTitle}</span>
+                          <span className={`px-2.5 py-0.5 rounded-full text-[12px] font-semibold border ${stBadge.cls}`}>
+                            {stBadge.label}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-slate-400">
+                          <span>{formatStatementPeriod(item.date_range_start, item.date_range_end)}</span>
+                          <span>•</span>
+                          <span>
+                            {item.imported_count} {item.imported_count === 1 ? 'transaction' : 'transactions'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedHistoryId(isExpanded ? null : item.id)}
+                          className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[13px] font-semibold"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>{isExpanded ? 'Hide Details' : 'View Details'}</span>
+                        </button>
+
+                        {/* Protected More Options Menu (replaces exposed red Trash icon!) */}
+                        <div className="relative">
+                          <button
+                            type="button"
+                            aria-label={`More options for ${cardTitle}`}
+                            onClick={() =>
+                              setOpenHistoryMenuId(openHistoryMenuId === item.id ? null : item.id)
+                            }
+                            className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition"
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+                          {openHistoryMenuId === item.id && (
+                            <div className="absolute right-0 mt-1 w-48 bg-slate-950 border border-slate-700 rounded-xl shadow-2xl py-1.5 z-30 text-[13px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenHistoryMenuId(null);
+                                  setExpandedHistoryId(isExpanded ? null : item.id);
+                                }}
+                                className="w-full px-3.5 py-2 text-left text-slate-200 hover:bg-slate-800"
+                              >
+                                View Details
+                              </button>
+                              {onNavigateTransactions && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenHistoryMenuId(null);
+                                    onNavigateTransactions(item.card_id);
+                                  }}
+                                  className="w-full px-3.5 py-2 text-left text-slate-200 hover:bg-slate-800"
+                                >
+                                  View Transactions
+                                </button>
+                              )}
+                              <div className="my-1 border-t border-slate-800" />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenHistoryMenuId(null);
+                                  setRollbackTarget({
+                                    id: item.id,
+                                    filename: item.filename,
+                                    cardTitle,
+                                    importedCount: item.imported_count,
+                                  });
+                                }}
+                                className="w-full px-3.5 py-2 text-left text-rose-400 hover:bg-rose-500/10 flex items-center gap-2"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Remove Import</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {item.overlap_warning && (
+                      <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2 text-[13px] text-amber-200">
+                        {item.overlap_warning}
+                      </div>
+                    )}
+
+                    {/* Expandable Technical Details */}
+                    {isExpanded && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-800 text-[13px]">
+                        <div>
+                          <span className="text-slate-500 block text-[12px]">Original File</span>
+                          <span className="text-slate-200 break-all">{item.filename}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block text-[12px]">Imported On</span>
+                          <span className="text-slate-200">{formatShortDate(item.import_timestamp)}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block text-[12px]">Purchases &amp; Charges</span>
+                          <span className="text-white font-mono font-semibold">{formatAed(item.total_debits)}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block text-[12px]">Payments &amp; Credits</span>
+                          <span className="text-emerald-400 font-mono font-semibold">{formatAed(item.total_credits)}</span>
+                          {item.skipped_duplicates > 0 && (
+                            <span className="block text-[11px] text-slate-400">
+                              {item.skipped_duplicates} duplicates skipped
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Supported Banks Modal */}
+      {showBanksModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[18px] font-bold text-white">Supported UAE Banks</h3>
+              <button
+                type="button"
+                onClick={() => setShowBanksModal(false)}
+                aria-label="Close supported banks"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-[14px] text-slate-400">
+              CardWise reads PDF, Excel, and CSV credit card statements from these 11 UAE banks:
+            </p>
+            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[14px] text-slate-200">
+              {SUPPORTED_UAE_BANKS.map((bank) => (
+                <li
+                  key={bank}
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-800"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{bank}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-[13px] text-slate-500">
+              Have a CSV or Excel statement from another bank? You can upload it too and review every transaction before saving.
+            </p>
           </div>
         </div>
       )}
 
-      {/* Interactive Preview & Correction Section */}
-      {previewData && (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
-          {/* Header & Commit Action */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-800">
-            <div>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  <Sparkles className="w-4 h-4" />
-                </span>
-                <h3 className="text-lg font-bold text-white">Statement Preview & Inline Corrections</h3>
-                {previewData.detected_bank && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-500/15 text-indigo-300 border border-indigo-500/35">
-                    Detected: {previewData.detected_bank}
-                  </span>
-                )}
-                {previewData.unlocked_with_saved_password && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    <Lock className="w-3 h-3" />
-                    Auto-unlocked with saved password
-                  </span>
-                )}
-                {previewData.password_saved && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                    <Lock className="w-3 h-3" />
-                    Password saved for {previewData.card_name}
-                  </span>
-                )}
+      {/* Password-Protected Statement Modal (Opt-In Checkbox Unchecked By Default) */}
+      {showPasswordModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handlePasswordSubmit}
+            className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-[18px] font-bold text-white">Statement Password Required</h3>
+                  <p className="text-[13px] text-slate-400">Enter the statement password provided by your bank.</p>
+                </div>
               </div>
-              <p className="text-xs text-slate-400 mt-1">
-                Card: <strong className="text-slate-200">{previewData.card_name}</strong> | File:{' '}
-                <strong className="text-slate-200">{previewData.filename}</strong> ({previewData.detected_format.toUpperCase()})
-                — <span className="text-blue-400">Verify column mappings below or edit/exclude any row directly!</span>
-              </p>
-            </div>
-
-            {/* Commit Button */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() =>
-                  setIssueModal({
-                    isOpen: true,
-                    context: {
-                      cardId: previewData.card_id,
-                      bankName: previewData.detected_bank || selectedCard?.bank || previewData.card_name || '',
-                      filename: previewData.filename,
-                      detectedFormat: previewData.detected_format,
-                      sampleContext: `Parsed ${previewData.total_parsed} rows | Debits: ${previewData.total_debits} | Credits: ${previewData.total_credits} | Due: ${previewData.statement_due_date || 'none'} / ${previewData.statement_total_due ?? 'none'}`,
-                    },
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-semibold transition"
-              >
-                <Flag className="w-3.5 h-3.5" />
-                <span>Report Issue</span>
-              </button>
               <button
                 type="button"
                 onClick={() => {
-                  setPreviewData(null);
-                  setEditableRows([]);
+                  setShowPasswordModal(false);
+                  setPdfPassword('');
+                  setPasswordError('');
                 }}
-                className="px-4 py-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-semibold transition"
+                aria-label="Close password prompt"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {passwordError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-[13px]">
+                {passwordError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[13px] font-semibold text-slate-300 mb-1.5">
+                PDF Statement Password
+              </label>
+              <input
+                type="password"
+                autoFocus
+                value={pdfPassword}
+                onChange={(e) => setPdfPassword(e.target.value)}
+                placeholder="Enter statement password"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-[15px] text-white"
+              />
+              <p className="text-[12px] text-slate-500 mt-1.5">
+                This is only the PDF file password (often your birth date or card digits). Never enter your online banking login password or OTP.
+              </p>
+            </div>
+
+            <label className="flex items-start gap-2.5 text-[13px] text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={savePassword}
+                onChange={(e) => setSavePassword(e.target.checked)}
+                className="mt-0.5 rounded border-slate-600 bg-slate-950"
+              />
+              <span>Remember password for future statements for this card (optional)</span>
+            </label>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPasswordModal(false);
+                  setPdfPassword('');
+                  setPasswordError('');
+                }}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[14px] font-semibold"
               >
                 Cancel
               </button>
               <button
-                type="button"
-                onClick={handleCommitImport}
-                disabled={isCommitting || includedRows.length === 0}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/25 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                type="submit"
+                disabled={isLoadingPreview}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[14px] font-semibold disabled:opacity-50"
               >
-                {isCommitting ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Importing...</span>
-                  </>
-                ) : (
-                  <>
-                    <ArrowRight className="w-4 h-4" />
-                    <span>Commit {includedRows.length} Transactions</span>
-                  </>
-                )}
+                {isLoadingPreview ? 'Opening...' : 'Open Statement'}
               </button>
             </div>
-          </div>
-
-          {/* Dynamic Stat cards (reflecting only included transactions) */}
-          <div
-            className={`grid grid-cols-2 gap-4 ${
-              installmentEntries.length > 0 ? 'sm:grid-cols-5' : 'sm:grid-cols-4'
-            }`}
-          >
-            <div className="bg-slate-800/60 border border-slate-700/50 rounded-xl p-3.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 block">
-                Total Rows in File
-              </span>
-              <span className="text-xl font-bold text-white mt-0.5 block">{editableRows.length}</span>
-            </div>
-            <div className="bg-slate-800/60 border border-slate-700/50 rounded-xl p-3.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 block">
-                Ready to Import
-              </span>
-              <span className="text-xl font-bold text-emerald-400 mt-0.5 block">
-                {includedRows.length}
-                {excludedCount > 0 && (
-                  <span className="text-xs text-slate-400 font-normal ml-1.5">({excludedCount} excluded)</span>
-                )}
-              </span>
-            </div>
-            <div className="bg-slate-800/60 border border-slate-700/50 rounded-xl p-3.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 block">
-                {installmentEntries.length > 0 ? 'Regular Debits' : 'Debits (Expenses)'}
-              </span>
-              <span className="text-xl font-bold text-white mt-0.5 block">
-                AED {(installmentEntries.length > 0 ? totalRegularDebits : totalDebits).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-              </span>
-            </div>
-            {installmentEntries.length > 0 && (
-              <div className="bg-purple-950/30 border border-purple-500/30 rounded-xl p-3.5">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-purple-300 block">
-                  Installments / EMIs
-                </span>
-                <span className="text-xl font-bold text-purple-300 mt-0.5 block">
-                  AED {totalInstallments.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                </span>
-              </div>
-            )}
-            <div className="bg-slate-800/60 border border-slate-700/50 rounded-xl p-3.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 block">
-                Credits (Payments)
-              </span>
-              <span className="text-xl font-bold text-emerald-400 mt-0.5 block">
-                AED {totalCredits.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-              </span>
-            </div>
-          </div>
-
-          {/* Statement Payment Due Summary (Auto-detected & editable — updates card header on commit) */}
-          <div className="bg-amber-500/5 border border-amber-500/25 rounded-xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <CalendarClock className="w-4 h-4 text-amber-400" />
-                <span className="font-bold text-white text-xs uppercase tracking-wider">
-                  Statement Payment Due Summary
-                </span>
-                <span className="text-[11px] text-slate-400">
-                  (Updates the top of your card with the Payment Due Date &amp; Total Payment Due)
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div>
-                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
-                  Payment Due Date
-                </label>
-                <input
-                  type="date"
-                  value={statementDueDate}
-                  onChange={(e) => setStatementDueDate(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-amber-300 uppercase tracking-wider mb-1">
-                  Total Payment Due (AED)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  placeholder="e.g. 1513.86"
-                  value={statementTotalDue}
-                  onChange={(e) => setStatementTotalDue(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono font-bold focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-blue-300 uppercase tracking-wider mb-1">
-                  Current Balance (AED)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  placeholder="e.g. 16325.21"
-                  value={statementCurrentBalance}
-                  onChange={(e) => setStatementCurrentBalance(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 focus:border-blue-500 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono font-bold focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
-                  Minimum Payment Due (AED)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  placeholder="e.g. 100.00"
-                  value={statementMinDue}
-                  onChange={(e) => setStatementMinDue(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono focus:outline-none"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Universal Column Override Bar (Supports Any Bank Layout) */}
-          {previewData.raw_headers && previewData.raw_headers.length > 0 && (
-            <div className="bg-slate-850 bg-slate-800/70 border border-blue-500/30 rounded-xl p-4 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <SlidersHorizontal className="w-4 h-4 text-blue-400" />
-                  <span className="font-bold text-white text-xs uppercase tracking-wider">
-                    Bank Column Mapping
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    (Auto-detected. If your bank uses different column positions, change them here!)
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {/* Date Column */}
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
-                    Date Column
-                  </label>
-                  <select
-                    value={mappedDateCol}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setMappedDateCol(val);
-                      reMapFromRawRows(val, mappedDescCol, mappedAmtCol);
-                    }}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                  >
-                    {previewData.raw_headers.map((h, i) => (
-                      <option key={i} value={i}>
-                        Col {i + 1}: {h || `Column ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Description Column */}
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
-                    Description / Merchant Column
-                  </label>
-                  <select
-                    value={mappedDescCol}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setMappedDescCol(val);
-                      reMapFromRawRows(mappedDateCol, val, mappedAmtCol);
-                    }}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                  >
-                    {previewData.raw_headers.map((h, i) => (
-                      <option key={i} value={i}>
-                        Col {i + 1}: {h || `Column ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Amount Column */}
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
-                    Amount Column
-                  </label>
-                  <select
-                    value={mappedAmtCol}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setMappedAmtCol(val);
-                      reMapFromRawRows(mappedDateCol, mappedDescCol, val);
-                    }}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
-                  >
-                    {previewData.raw_headers.map((h, i) => (
-                      <option key={i} value={i}>
-                        Col {i + 1}: {h || `Column ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Bulk Exclusion & Inclusions Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-800/40 border border-slate-800 rounded-xl text-xs">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={toggleSelectAll}
-                className="flex items-center gap-1.5 font-semibold text-slate-300 hover:text-white transition"
-              >
-                {includedRows.length === editableRows.length ? (
-                  <CheckSquare className="w-4 h-4 text-blue-400" />
-                ) : (
-                  <Square className="w-4 h-4 text-slate-500" />
-                )}
-                <span>
-                  {includedRows.length === editableRows.length ? 'Deselect All' : 'Select All'} ({includedRows.length}/{editableRows.length} active)
-                </span>
-              </button>
-
-              {duplicateCount > 0 && (
-                <button
-                  type="button"
-                  onClick={excludeDuplicates}
-                  className="px-2.5 py-1 rounded bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 font-medium transition"
-                >
-                  Uncheck {duplicateCount} Duplicates
-                </button>
-              )}
-            </div>
-
-            {excludedCount > 0 && (
-              <button
-                type="button"
-                onClick={removeAllExcluded}
-                className="flex items-center gap-1.5 text-red-400 hover:text-red-300 font-semibold transition"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Remove {excludedCount} Excluded Rows from List</span>
-              </button>
-            )}
-          </div>
-
-          {/* Interactive Editable Table — Regular Transactions */}
-          {regularEntries.length > 0 && (
-            <div className="border border-slate-800 rounded-xl overflow-hidden">
-              {installmentEntries.length > 0 && (
-                <div className="flex items-center justify-between px-4 py-2.5 bg-slate-800/50 border-b border-slate-800">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                    Regular Transactions ({regularEntries.length})
-                  </span>
-                  <span className="text-xs font-mono text-slate-400">
-                    Regular Debits: AED{' '}
-                    {totalRegularDebits.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                  </span>
-                </div>
-              )}
-              <div className="max-h-[500px] overflow-y-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-800/90 sticky top-0 text-slate-400 font-semibold border-b border-slate-700 uppercase tracking-wider text-[10px] z-10 backdrop-blur-sm">
-                    <tr>
-                      <th className="px-3 py-3 w-10 text-center">Include</th>
-                      <th className="px-3 py-3 w-32">Date</th>
-                      <th className="px-3 py-3">Merchant / Description (Editable)</th>
-                      <th className="px-3 py-3 w-24">Type</th>
-                      <th className="px-3 py-3 w-32 text-right">Amount</th>
-                      <th className="px-3 py-3 w-48">Category</th>
-                      <th className="px-3 py-3 w-16 text-center">Exclude</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {regularEntries.map(({ row, idx }) => renderEditableRow(row, idx, false))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* Dedicated Installment Plans & EMIs Section */}
-          {installmentEntries.length > 0 && (
-            <div className="border border-purple-500/35 bg-purple-950/15 rounded-xl overflow-hidden shadow-lg">
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-purple-950/40 border-b border-purple-500/25">
-                <div className="flex items-center gap-2.5">
-                  <span className="p-1.5 rounded-lg bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                    <CalendarClock className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h4 className="text-sm font-bold text-white">Installment Plans &amp; EMIs</h4>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                        {includedInstallments.length}/{installmentEntries.length} selected
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-400">
-                      Detected installment / EMI rows separated from regular statement spending
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-4">
-                  <button
-                    type="button"
-                    onClick={toggleAllInstallments}
-                    className="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 border border-purple-500/30 text-[11px] font-semibold transition"
-                  >
-                    {installmentEntries.every(({ row }) => row.is_included)
-                      ? 'Exclude Installments'
-                      : 'Include Installments'}
-                  </button>
-                  <div className="text-right">
-                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-purple-300">
-                      Installment Total
-                    </span>
-                    <span className="text-sm font-mono font-bold text-white">
-                      AED {totalInstallments.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-purple-950/25 text-slate-300 font-semibold border-b border-purple-500/20 uppercase tracking-wider text-[10px]">
-                    <tr>
-                      <th className="px-3 py-3 w-10 text-center">Include</th>
-                      <th className="px-3 py-3 w-32">Date</th>
-                      <th className="px-3 py-3">Installment Plan / Description (Editable)</th>
-                      <th className="px-3 py-3 w-24">Type</th>
-                      <th className="px-3 py-3 w-32 text-right">Amount</th>
-                      <th className="px-3 py-3 w-48">Category</th>
-                      <th className="px-3 py-3 w-16 text-center">Exclude</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-purple-500/15">
-                    {installmentEntries.map(({ row, idx }) => renderEditableRow(row, idx, true))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+          </form>
         </div>
       )}
 
-      {/* Import History Table */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Layers className="w-5 h-5 text-blue-400" />
-            <h3 className="text-base font-bold text-white">Statement Import History</h3>
-          </div>
-          <span className="text-xs text-slate-400">{history.length} Statements Imported</span>
-        </div>
-
-        {history.length === 0 ? (
-          <div className="p-8 text-center border border-dashed border-slate-800 rounded-xl text-slate-500 text-xs">
-            No statement import records yet. Upload a statement file above to begin!
-          </div>
-        ) : (
-          <div className="border border-slate-800 rounded-xl overflow-hidden">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-800/80 text-slate-400 font-semibold border-b border-slate-700 uppercase tracking-wider text-[10px]">
-                <tr>
-                  <th className="px-4 py-3">File / Card</th>
-                  <th className="px-4 py-3">Import Date</th>
-                  <th className="px-4 py-3">Date Range</th>
-                  <th className="px-4 py-3 text-center">Transactions</th>
-                  <th className="px-4 py-3 text-right">Debits</th>
-                  <th className="px-4 py-3 text-right">Credits</th>
-                  <th className="px-4 py-3 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800">
-                {history.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-800/30 transition">
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        {getFormatIcon(item.file_format)}
-                        <div>
-                          <span className="font-semibold text-white block">{item.filename}</span>
-                          <span className="text-[10px] text-slate-400">{item.card_name}</span>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-slate-400 font-mono">
-                      {new Date(item.import_timestamp).toLocaleDateString()}
-                    </td>
-                    <td className="px-4 py-3 text-slate-300 font-mono text-[11px]">
-                      {item.date_range_start && item.date_range_end
-                        ? `${item.date_range_start} to ${item.date_range_end}`
-                        : '—'}
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/10 text-blue-400">
-                        {item.imported_count} imported
-                      </span>
-                      {item.skipped_duplicates > 0 && (
-                        <span className="block text-[10px] text-slate-500">
-                          {item.skipped_duplicates} dups
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono font-semibold text-white">
-                      AED {item.total_debits.toFixed(2)}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono font-semibold text-emerald-400">
-                      AED {item.total_credits.toFixed(2)}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        onClick={() => handleDeleteHistory(item.id, item.filename)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition"
-                        title="Rollback statement (delete transactions)"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* 2-Step Double Confirmation Modal for Statement Rollback */}
+      {/* 2-Step Double Confirmation Modal for Removing an Imported Statement */}
       <DoubleConfirmModal
         isOpen={Boolean(rollbackTarget)}
-        title="Delete Entire Imported Statement?"
+        title="Remove This Imported Statement?"
         description={
           rollbackTarget
-            ? `You are about to roll back "${rollbackTarget.filename}" and permanently delete every transaction imported from that statement.`
+            ? `You are about to remove the imported statement for ${rollbackTarget.cardTitle} ("${rollbackTarget.filename}"). This will permanently delete ${rollbackTarget.importedCount} linked ${
+                rollbackTarget.importedCount === 1 ? 'transaction' : 'transactions'
+              } and update your spending analytics.`
             : ''
         }
         finalWarning={
           rollbackTarget
-            ? `Final confirmation: Permanently delete "${rollbackTarget.filename}" and all of its imported transactions? This cannot be undone.`
+            ? `Final confirmation: Permanently delete 1 statement record and ${rollbackTarget.importedCount} linked ${
+                rollbackTarget.importedCount === 1 ? 'transaction' : 'transactions'
+              }? This cannot be undone.`
             : ''
         }
-        confirmLabel="Yes, Delete Statement & Transactions"
+        confirmLabel="Yes, Remove Statement & Transactions"
         isProcessing={isRollingBack}
         onCancel={() => setRollbackTarget(null)}
         onConfirm={confirmRollbackHistory}
       />
 
-      {/* Report Parsing Issue Modal */}
       <ReportParsingIssueModal
         isOpen={issueModal.isOpen}
         onClose={() => setIssueModal({ isOpen: false, context: {} })}
         context={issueModal.context}
       />
 
-      {/* Quick Add Custom Category Modal */}
       <AddCategoryModal
         isOpen={addCatRowIdx !== null}
         onClose={() => setAddCatRowIdx(null)}

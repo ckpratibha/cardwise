@@ -33,6 +33,7 @@ from ..services.cashback_engine import (
     is_product_verified_and_active,
     serialize_reward_product,
 )
+from ..services.credit_days_service import CreditDaysService
 
 router = APIRouter(prefix="/api/cashback", tags=["Cashback Optimiser"])
 
@@ -63,6 +64,11 @@ class PurchaseRecommendationRequest(BaseModel):
     explicit_mcc: Optional[str] = Field(default=None, pattern=r"^\d{4}$")
     consider_current_month_usage: bool = True
     month: Optional[str] = Field(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+class CreditDaysRecommendationRequest(BaseModel):
+    purchase_date: Optional[date] = None
+    amount_aed: Optional[float] = Field(default=None, gt=0, le=10_000_000)
 
 
 class CategoryRuleInput(BaseModel):
@@ -218,6 +224,21 @@ def recommend_best_card(
         explicit_mcc=body.explicit_mcc,
         consider_current_month_usage=body.consider_current_month_usage,
         month=body.month,
+    )
+
+
+@router.post("/recommend-credit-days")
+def recommend_best_card_for_credit_days(
+    body: CreditDaysRecommendationRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Lightweight 'Maximum Credit Days' card ranker inside 'Which Card Should I Use?'."""
+    check_pro_entitlement(current_user, feature_name="Cashback Optimiser")
+    svc = CreditDaysService(db=db, user_id=current_user.id)
+    return svc.recommend_for_purchase_date(
+        purchase_date=body.purchase_date,
+        amount_aed=body.amount_aed,
     )
 
 

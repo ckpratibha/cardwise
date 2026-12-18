@@ -20,17 +20,24 @@ Design guarantees:
 """
 
 import calendar
+import json
 import math
 import re
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from statistics import median
 from typing import Any, Dict, List, Optional, Set, Tuple
+try:
+    from zoneinfo import ZoneInfo
+    UAE_TZ = ZoneInfo("Asia/Dubai")
+except Exception:
+    UAE_TZ = timezone(timedelta(hours=4))
 
 from sqlalchemy.orm import Session
 
+from ..parsers.base import is_offsetting_contra_pair
 from ..categorization.engine import (
     INSTALLMENT_REGEX,
     NON_INSTALLMENT_TRANSFER_REGEX,
@@ -39,13 +46,25 @@ from ..categorization.engine import (
 from ..models import (
     Category,
     CreditCard,
+    InsightAlertDismissal,
     StatementImport,
     SubscriptionOverride,
     Transaction,
+    TransactionClassification,
     UserCategoryBudget,
+    UserSavingsPlan,
     UserSavingsTarget,
 )
-from ..routers.analytics import FINANCE_CHARGE_RE
+
+def uae_today() -> date:
+    return datetime.now(UAE_TZ).date()
+FINANCE_CHARGE_RE = re.compile(
+    r"\b(interest|finance\s+charges?|profit\s+charges?|murabaha\s+(?:finance|profit)|takaful|credit\s+shield|"
+    r"annual\s+(?:membership\s+)?fee|monthly\s+service\s+fee|late\s+(?:payment\s+)?fee|over\s*limit\s+fee|"
+    r"processing\s+fee|cash\s+advance\s+fee|foreign\s+transaction\s+fee|overdraft\s+fee|"
+    r"bank\s+fee|service\s+charge|installment\s+fee|penalty|vat\s+on)\b",
+    re.IGNORECASE,
+)
 
 TWO_DP = Decimal("0.01")
 ZERO = Decimal("0.00")
@@ -72,7 +91,7 @@ EMI_CONVERSION_CREDIT_RE = re.compile(
 )
 
 INTEREST_CHARGE_RE = re.compile(
-    r"\b(interest|finance\s+charge|profit\s+charge|murabaha\s+(?:finance|profit)|revolving\s+charge)\b",
+    r"\b(interest|finance\s+charges?|profit\s+charges?|murabaha\s+(?:finance|profit)|revolving\s+charges?)\b",
     re.IGNORECASE,
 )
 
@@ -92,6 +111,11 @@ FX_FEE_RE = re.compile(
     re.IGNORECASE,
 )
 
+ANNUAL_FEE_RE = re.compile(
+    r"\b(annual\s+(?:membership\s+)?fee|membership\s+fee|yearly\s+fee)\b",
+    re.IGNORECASE,
+)
+
 ANNUAL_SERVICE_FEE_RE = re.compile(
     r"\b(annual\s+(?:membership\s+)?fee|monthly\s+service\s+fee|membership\s+fee|"
     r"card\s+replacement\s+fee|cash\s+advance\s+fee|processing\s+fee|installment\s+fee|"
@@ -99,7 +123,48 @@ ANNUAL_SERVICE_FEE_RE = re.compile(
     re.IGNORECASE,
 )
 
+CASHBACK_CREDIT_RE = re.compile(
+    r"\b(cash\s*back|cashback\s+credit|reward\s+redemption|touchpoints\s+redemption|points\s+redemption)\b",
+    re.IGNORECASE,
+)
+
 VAT_ON_FEE_RE = re.compile(r"\b(vat\s+on|value\s+added\s+tax|5%\s*vat|vat\s+charge)\b", re.IGNORECASE)
+
+DISCRETIONARY_CATEGORIES = {
+    "Food & Dining",
+    "Shopping & Retail",
+    "Entertainment & Leisure",
+    "Personal Care & Fitness",
+    "Travel & Lodging",
+    "Subscriptions & Tech",
+}
+
+ESSENTIAL_CATEGORIES = {
+    "Bills & Utilities",
+    "School Fees",
+    "Health & Medical",
+    "Groceries",
+    "Fuel",
+    "Transportation & Gas",
+    "Financial & Fees",
+    "Installments",
+}
+
+ONE_TIME_CLASSIFICATION_LABELS = {
+    "regular": "Regular expense",
+    "one_time": "One-time purchase",
+    "annual_insurance": "Annual insurance",
+    "medical": "Medical",
+    "education": "Education",
+    "travel": "Travel",
+    "business": "Business",
+    "reimbursable": "Reimbursable",
+}
+
+EDUCATION_HINT_RE = re.compile(r"\b(school|tuition|university|college|academy|nursery|gems\s+education|taaleem)\b", re.IGNORECASE)
+MEDICAL_HINT_RE = re.compile(r"\b(hospital|clinic|medical|dental|mediclinic|aster|cleveland|nmc|pharmacy|doctor)\b", re.IGNORECASE)
+INSURANCE_HINT_RE = re.compile(r"\b(insurance|takaful|sukoon|oman\s+insurance|axa|gig\s+gulf|bupa|daman|allianz|policybazaar)\b", re.IGNORECASE)
+TRAVEL_HINT_RE = re.compile(r"\b(emirates\s+air|etihad|flydubai|air\s+arabia|qatar\s+air|airline|booking\.com|expedia|airbnb|marriott|hilton|hotel|resort)\b", re.IGNORECASE)
 
 INSTALLMENT_PROGRESS_RE = re.compile(
     r"(?:\(|\b)(\d{1,2})(?:st|nd|rd|th)?\s*(?:/|of)\s*(\d{1,2})(?:\)|\b)",
@@ -239,17 +304,41 @@ def classify_fee_subtype(description: str) -> str:
         return "fx_dcc_fee"
     if INTEREST_CHARGE_RE.search(text):
         return "interest_finance"
-    return "annual_service_fee"
+    if ANNUAL_FEE_RE.search(text):
+        return "annual_fee"
+    if ANNUAL_SERVICE_FEE_RE.search(text):
+        return "service_fee"
+    return "other_fee"
 
 
 FEE_SUBTYPE_LABELS = {
-    "interest_finance": "Interest & Finance Charges",
-    "credit_shield": "Credit Shield / Takaful Insurance",
-    "late_penalty_fee": "Late & Overlimit Penalty Fees",
-    "fx_dcc_fee": "Foreign Currency & DCC Fees",
-    "annual_service_fee": "Annual & Bank Service Fees",
-    "vat_on_fees": "VAT (5%) on Bank Fees",
+    "interest_finance": "Interest",
+    "annual_fee": "Annual fees",
+    "service_fee": "Service fees",
+    "late_penalty_fee": "Late & overlimit fees",
+    "credit_shield": "Insurance (Credit Shield / Takaful)",
+    "vat_on_fees": "VAT",
+    "fx_dcc_fee": "Foreign currency charges",
+    "other_fee": "Other charges",
+    "annual_service_fee": "Service fees",
 }
+
+
+def suggest_irregular_classification(description: str, category_name: str, amount: Decimal) -> Optional[str]:
+    """Suggest a non-binding classification for potentially irregular large payments without changing user data."""
+    desc = description or ""
+    cat_low = (category_name or "").lower()
+    if EDUCATION_HINT_RE.search(desc) or "school" in cat_low or "education" in cat_low:
+        return "education"
+    if MEDICAL_HINT_RE.search(desc) or "health" in cat_low or "medical" in cat_low:
+        return "medical"
+    if INSURANCE_HINT_RE.search(desc):
+        return "annual_insurance"
+    if TRAVEL_HINT_RE.search(desc) or "travel" in cat_low:
+        return "travel"
+    if amount >= Decimal("1000.00"):
+        return "one_time"
+    return None
 
 
 @dataclass
@@ -269,9 +358,12 @@ class ClassifiedTx:
     category_name: str
     category_color: str
     statement_id: Optional[int]
-    bucket: str  # purchase | emi_principal | interest | fee | repayment | merchant_refund | fee_reversal | emi_conversion_credit | financed_original_purchase | overlap_duplicate
+    bucket: str  # purchase | emi_principal | interest | fee | repayment | merchant_refund | cashback_credit | fee_reversal | emi_conversion_credit | financed_original_purchase | overlap_duplicate
     fee_subtype: Optional[str] = None
     emi_progress: Optional[Dict[str, Any]] = None
+    user_classification: Optional[str] = None
+    exclude_from_recurring: bool = False
+    suggested_classification: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -290,6 +382,9 @@ class ClassifiedTx:
             "statement_id": self.statement_id,
             "bucket": self.bucket,
             "fee_subtype": self.fee_subtype,
+            "user_classification": self.user_classification,
+            "exclude_from_recurring": self.exclude_from_recurring,
+            "suggested_classification": self.suggested_classification,
         }
 
 
@@ -301,6 +396,8 @@ def _classify_initial_bucket(tx: Transaction, cat_name: str) -> Tuple[str, Optio
     if tx_type == "credit":
         if EMI_CONVERSION_CREDIT_RE.search(desc):
             return "emi_conversion_credit", None, None
+        if CASHBACK_CREDIT_RE.search(desc):
+            return "cashback_credit", None, None
         if REPAYMENT_RE.search(desc) and not REFUND_OVERRIDE_RE.search(desc):
             return "repayment", None, None
         if FINANCE_CHARGE_RE.search(desc) or (
@@ -311,8 +408,11 @@ def _classify_initial_bucket(tx: Transaction, cat_name: str) -> Tuple[str, Optio
         return "merchant_refund", None, None
 
     # Debit classification
-    # 1. Explicit bank fees / interest / VAT (check VAT & explicit processing/interest fees before EMI)
-    is_fee_cat = "financial" in cat_low or "fees" in cat_low
+    # 1. Explicit bank fees / interest / VAT (NEVER match "School Fees" as a bank fee!)
+    is_fee_cat = (
+        ("financial" in cat_low)
+        or (cat_low in {"fees", "bank fees", "finance charges", "financial & fees", "interest & fees"})
+    ) and ("school" not in cat_low)
     is_fee_desc = bool(FINANCE_CHARGE_RE.search(desc)) or bool(FX_FEE_RE.search(desc))
     if is_fee_cat or is_fee_desc:
         # Careful: "INSTALLMENT PROCESSING FEE" or "VAT ON INSTALLMENT" belongs in fees, NOT principal!
@@ -342,9 +442,9 @@ class SavingsInsightsEngine:
         self.db = db
         self.user_id = user_id
         self.card_id = card_id
-        self.as_of_date = as_of_date or date.today()
+        self.as_of_date = as_of_date or uae_today()
 
-        # Load tenant-scoped cards, categories, budgets, imports, overrides, target
+        # Load tenant-scoped cards, categories, budgets, imports, overrides, target, classifications, dismissals, plan
         card_q = db.query(CreditCard).filter(CreditCard.user_id == user_id)
         if card_id:
             card_q = card_q.filter(CreditCard.id == card_id)
@@ -354,10 +454,12 @@ class SavingsInsightsEngine:
         self.categories: Dict[int, Category] = {c.id: c for c in cats}
 
         self.user_budgets: Dict[str, Decimal] = {}
+        self.user_budget_cat_ids: Dict[str, int] = {}
         for b in db.query(UserCategoryBudget).filter(UserCategoryBudget.user_id == user_id).all():
             cat = self.categories.get(b.category_id)
             if cat and b.monthly_budget and b.monthly_budget > 0:
                 self.user_budgets[cat.name] = D(b.monthly_budget)
+                self.user_budget_cat_ids[cat.name] = cat.id
 
         stmt_q = db.query(StatementImport).filter(StatementImport.user_id == user_id)
         if card_id:
@@ -371,9 +473,29 @@ class SavingsInsightsEngine:
             .all()
         }
 
+        self.tx_classifications: Dict[int, TransactionClassification] = {
+            tc.transaction_id: tc
+            for tc in db.query(TransactionClassification)
+            .filter(TransactionClassification.user_id == user_id)
+            .all()
+        }
+
+        self.dismissed_alerts: Dict[str, InsightAlertDismissal] = {
+            d.alert_key: d
+            for d in db.query(InsightAlertDismissal)
+            .filter(InsightAlertDismissal.user_id == user_id)
+            .all()
+        }
+
         self.savings_target: Optional[UserSavingsTarget] = (
             db.query(UserSavingsTarget)
             .filter(UserSavingsTarget.user_id == user_id)
+            .first()
+        )
+
+        self.savings_plan_row: Optional[UserSavingsPlan] = (
+            db.query(UserSavingsPlan)
+            .filter(UserSavingsPlan.user_id == user_id)
             .first()
         )
 
@@ -396,6 +518,13 @@ class SavingsInsightsEngine:
             cat_name = cat.name if cat else "Other"
             cat_color = (cat.color if cat and cat.color else "#64748b")
             bucket, fee_subtype, emi_prog = _classify_initial_bucket(tx, cat_name)
+            tc = self.tx_classifications.get(tx.id)
+            amt_dec = D(abs(tx.amount or 0))
+            sug_cls = (
+                suggest_irregular_classification(tx.description or "", cat_name, amt_dec)
+                if bucket == "purchase"
+                else None
+            )
             classified.append(
                 ClassifiedTx(
                     id=tx.id,
@@ -407,7 +536,7 @@ class SavingsInsightsEngine:
                     month=month_key(tx.date),
                     description=tx.description or "",
                     merchant_key=normalize_merchant_key(tx.description or ""),
-                    amount=D(abs(tx.amount or 0)),
+                    amount=amt_dec,
                     transaction_type=(tx.transaction_type or "debit").lower(),
                     category_id=tx.category_id,
                     category_name=cat_name,
@@ -416,6 +545,9 @@ class SavingsInsightsEngine:
                     bucket=bucket,
                     fee_subtype=fee_subtype,
                     emi_progress=emi_prog,
+                    user_classification=tc.classification if tc else None,
+                    exclude_from_recurring=bool(tc.exclude_from_recurring) if tc else False,
+                    suggested_classification=sug_cls,
                 )
             )
 
@@ -453,6 +585,35 @@ class SavingsInsightsEngine:
             if prior is None:
                 seen_by_sig[sig] = item
             active.append(item)
+
+        # Pass 1.5: Exclude consecutive same-card, same-date, equal-amount opposite-direction contra pairs
+        # (e.g., Ajman Bank 'SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS Cr' + 'MURABAHA FINANCE PAYMENT DUE Dr')
+        by_card_active: Dict[int, List[ClassifiedTx]] = defaultdict(list)
+        for item in active:
+            by_card_active[item.card_id].append(item)
+        contra_ids: Set[int] = set()
+        for clist in by_card_active.values():
+            i_c = 0
+            while i_c + 1 < len(clist):
+                a_tx = clist[i_c]
+                b_tx = clist[i_c + 1]
+                if is_offsetting_contra_pair(
+                    a_tx.date,
+                    a_tx.transaction_type,
+                    float(a_tx.amount),
+                    a_tx.description,
+                    b_tx.date,
+                    b_tx.transaction_type,
+                    float(b_tx.amount),
+                    b_tx.description,
+                ):
+                    contra_ids.add(a_tx.id)
+                    contra_ids.add(b_tx.id)
+                    i_c += 2
+                    continue
+                i_c += 1
+        if contra_ids:
+            active = [item for item in active if item.id not in contra_ids]
 
         # Pass 2: Prevent counting BOTH original financed purchase AND EMI repayments
         # 2a. Explicit EMI conversion credits paired with same-card/same-amount purchase within 30 days
@@ -559,25 +720,34 @@ class SavingsInsightsEngine:
 
             gross_purchases = ZERO
             merchant_refunds = ZERO
+            cashback_credits = ZERO
             emi_repayments = ZERO
             gross_interest = ZERO
             gross_fees = ZERO
+            insurance_charges = ZERO
+            vat_charges = ZERO
             interest_reversals = ZERO
             fee_reversals = ZERO
             card_repayments = ZERO
             purchase_txs: List[ClassifiedTx] = []
             refund_txs: List[ClassifiedTx] = []
+            cashback_txs: List[ClassifiedTx] = []
             emi_txs: List[ClassifiedTx] = []
             fee_interest_txs: List[ClassifiedTx] = []
             repayment_txs: List[ClassifiedTx] = []
+            card_ids_present: Set[int] = set()
 
             for t in txs:
+                card_ids_present.add(t.card_id)
                 if t.bucket == "purchase":
                     gross_purchases += t.amount
                     purchase_txs.append(t)
                 elif t.bucket == "merchant_refund":
                     merchant_refunds += t.amount
                     refund_txs.append(t)
+                elif t.bucket == "cashback_credit":
+                    cashback_credits += t.amount
+                    cashback_txs.append(t)
                 elif t.bucket == "emi_principal":
                     emi_repayments += t.amount
                     emi_txs.append(t)
@@ -586,6 +756,10 @@ class SavingsInsightsEngine:
                     fee_interest_txs.append(t)
                 elif t.bucket == "fee":
                     gross_fees += t.amount
+                    if t.fee_subtype == "credit_shield":
+                        insurance_charges += t.amount
+                    elif t.fee_subtype == "vat_on_fees":
+                        vat_charges += t.amount
                     fee_interest_txs.append(t)
                 elif t.bucket == "fee_reversal":
                     if t.fee_subtype == "interest_finance":
@@ -602,6 +776,13 @@ class SavingsInsightsEngine:
             net_fees = max(ZERO, q2(gross_fees - fee_reversals))
             interest_and_fees = q2(net_interest + net_fees)
             total_outflow = q2(net_purchases + emi_repayments + interest_and_fees)
+            total_reversals = q2(interest_reversals + fee_reversals)
+
+            missing_card_ids = sorted(cid for cid in self.cards.keys() if cid not in card_ids_present)
+            missing_card_names = [
+                f"{self.cards[cid].bank} {self.cards[cid].name} (*{self.cards[cid].last4})".strip()
+                for cid in missing_card_ids
+            ]
 
             ledger[mk] = {
                 "month": mk,
@@ -612,18 +793,30 @@ class SavingsInsightsEngine:
                 "days_in_month": last_day,
                 "min_date": min_tx_date.isoformat(),
                 "max_date": max_tx_date.isoformat(),
+                "reporting_date_range": f"{min_tx_date.strftime('%d %b')} – {max_tx_date.strftime('%d %b %Y')}",
+                "card_ids_present": card_ids_present,
+                "cards_count": len(card_ids_present),
+                "total_user_cards_count": len(self.cards),
+                "missing_card_ids": missing_card_ids,
+                "missing_card_names": missing_card_names,
                 "gross_purchases": q2(gross_purchases),
                 "merchant_refunds": q2(merchant_refunds),
+                "cashback_credits": q2(cashback_credits),
                 "net_purchases": net_purchases,
                 "emi_repayments": q2(emi_repayments),
                 "interest": net_interest,
                 "bank_fees": net_fees,
+                "insurance_charges": q2(insurance_charges),
+                "vat_charges": q2(vat_charges),
+                "reversals": total_reversals,
                 "interest_and_fees": interest_and_fees,
                 "total_outflow": total_outflow,
+                "total_net_card_charges": total_outflow,
                 "card_repayments": q2(card_repayments),
                 "transaction_count": len(purchase_txs) + len(refund_txs) + len(emi_txs) + len(fee_interest_txs),
                 "_txs": txs,
                 "_purchase_and_refund_txs": purchase_txs + refund_txs,
+                "_cashback_txs": cashback_txs,
                 "_emi_txs": emi_txs,
                 "_fee_interest_txs": fee_interest_txs,
                 "_repayment_txs": repayment_txs,
@@ -638,14 +831,25 @@ class SavingsInsightsEngine:
             "completeness_reason": row["completeness_reason"],
             "days_covered": row["days_covered"],
             "days_in_month": row["days_in_month"],
+            "min_date": row["min_date"],
+            "max_date": row["max_date"],
+            "reporting_date_range": row["reporting_date_range"],
+            "cards_count": row["cards_count"],
+            "total_user_cards_count": row["total_user_cards_count"],
+            "missing_card_names": row["missing_card_names"],
             "gross_purchases": money_float(row["gross_purchases"]),
             "merchant_refunds": money_float(row["merchant_refunds"]),
+            "cashback_credits": money_float(row["cashback_credits"]),
             "net_purchases": money_float(row["net_purchases"]),
             "emi_repayments": money_float(row["emi_repayments"]),
             "interest": money_float(row["interest"]),
             "bank_fees": money_float(row["bank_fees"]),
+            "insurance_charges": money_float(row["insurance_charges"]),
+            "vat_charges": money_float(row["vat_charges"]),
+            "reversals": money_float(row["reversals"]),
             "interest_and_fees": money_float(row["interest_and_fees"]),
             "total_outflow": money_float(row["total_outflow"]),
+            "total_net_card_charges": money_float(row["total_net_card_charges"]),
             "card_repayments": money_float(row["card_repayments"]),
             "transaction_count": row["transaction_count"],
         }
@@ -885,15 +1089,49 @@ class SavingsInsightsEngine:
             del item["_net_dec"]
         return top10
 
-    # --- Section 4: Spending Trends (3, 6, 12 Months) ---
+    # --- Section 4: Spending Trends (3, 6, 12 Months) with Statement Coverage Metadata ---
 
-    def _compute_trends(self, ledger: Dict[str, Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    def _compute_trends(self, ledger: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
         sorted_months = sorted(ledger.keys())
         all_rows = [self._serialize_month_row(ledger[mk], include_txs=False) for mk in sorted_months]
+
+        def _coverage_meta(rows: List[Dict[str, Any]], requested: int) -> Dict[str, Any]:
+            avail = len(rows)
+            complete_rows = [r for r in rows if r["is_complete"]]
+            incomplete_labels = [r["label"] for r in rows if not r["is_complete"]]
+            date_span = f"{rows[0]['label']} – {rows[-1]['label']}" if avail >= 2 else (rows[0]["label"] if avail == 1 else None)
+            label = (
+                f"{avail} {'month' if avail == 1 else 'months'} of data available within the selected {requested}-month period."
+                if avail < requested
+                else f"Full {requested}-month history available ({date_span})."
+            )
+            avg_complete = (
+                money_float(
+                    q2(sum((D(r["net_purchases"]) for r in complete_rows), ZERO) / Decimal(str(len(complete_rows))))
+                )
+                if complete_rows
+                else None
+            )
+            return {
+                "requested_months": requested,
+                "available_months": avail,
+                "complete_months": len(complete_rows),
+                "incomplete_months": incomplete_labels,
+                "date_span": date_span,
+                "coverage_label": label,
+                "complete_monthly_average_purchases_aed": avg_complete,
+            }
+
+        r3, r6, r12 = all_rows[-3:], all_rows[-6:], all_rows[-12:]
         return {
-            "3m": all_rows[-3:],
-            "6m": all_rows[-6:],
-            "12m": all_rows[-12:],
+            "3m": r3,
+            "6m": r6,
+            "12m": r12,
+            "coverage": {
+                "3m": _coverage_meta(r3, 3),
+                "6m": _coverage_meta(r6, 6),
+                "12m": _coverage_meta(r12, 12),
+            },
         }
 
     # --- Sections 5 & 6: Recurring Subscriptions & Price Increase Detection ---
@@ -1038,6 +1276,22 @@ class SavingsInsightsEngine:
             if override and override.status == "confirmed":
                 reason_parts.append("confirmed by user")
 
+            # Enforce history reliability per recurrence frequency:
+            # 2 months can suggest monthly recurrence, but cannot establish annual recurrence without >=12 months or confirmation
+            history_span_days = (deduped_timeline[-1].date - deduped_timeline[0].date).days
+            if cadence == "annual" and history_span_days < 340 and not (override and override.status == "confirmed"):
+                continue
+
+            reliability_note = (
+                "Confirmed by you."
+                if (override and override.status == "confirmed")
+                else (
+                    "Based on 2 statements — confirm if this is an ongoing monthly subscription."
+                    if cadence == "monthly" and len(deduped_timeline) == 2
+                    else f"Detected across {len(deduped_timeline)} {cadence} billing cycles."
+                )
+            )
+
             sub_record = {
                 "merchant_key": mkey,
                 "display_name": (override.display_name if override and override.display_name else latest.description),
@@ -1046,6 +1300,7 @@ class SavingsInsightsEngine:
                 "confidence": confidence,
                 "confidence_score": score,
                 "confidence_reason": ", ".join(reason_parts),
+                "reliability_note": reliability_note,
                 "current_amount": money_float(eff_amt),
                 "monthly_equivalent_aed": money_float(m_equiv),
                 "annualized_aed": money_float(q2(m_equiv * Decimal("12"))),
@@ -1403,8 +1658,12 @@ class SavingsInsightsEngine:
             return {
                 "active_plans_count": 0,
                 "total_monthly_emi_aed": 0.0,
+                "current_scheduled_monthly_emi_aed": 0.0,
+                "next_month_scheduled_emi_aed": 0.0,
                 "total_remaining_principal_aed": 0.0,
                 "debt_free_month": None,
+                "debt_free_label": None,
+                "framing_note": "Completed instalments reduce your future monthly commitments; they are tracked separately from savings.",
                 "plans": [],
                 "monthly_schedule": [],
             }
@@ -1487,7 +1746,7 @@ class SavingsInsightsEngine:
             ZERO,
         )
 
-        # Build clean forward timeline (up to 24 months)
+        # Build clean forward timeline (up to 24 months) — framed strictly as commitment reductions, NEVER "savings"
         monthly_schedule = []
         if schedule_obligations:
             all_sched_mks = sorted(schedule_obligations.keys())
@@ -1509,19 +1768,23 @@ class SavingsInsightsEngine:
 
         known_end_months = [p["estimated_completion_month"] for p in active_plans if p["estimated_completion_month"]]
         debt_free_mk = max(known_end_months) if known_end_months else None
+        next_month_emi = monthly_schedule[0]["total_emi_aed"] if monthly_schedule else 0.0
 
         active_plans.sort(key=lambda p: (p["remaining_installments"] is None, p["remaining_installments"] or 999))
         return {
             "active_plans_count": len(active_plans),
             "total_monthly_emi_aed": money_float(total_monthly),
+            "current_scheduled_monthly_emi_aed": money_float(total_monthly),
+            "next_month_scheduled_emi_aed": next_month_emi,
             "total_remaining_principal_aed": money_float(total_remaining),
             "debt_free_month": debt_free_mk,
             "debt_free_label": format_month_label(debt_free_mk) if debt_free_mk else None,
+            "framing_note": "Completed instalments reduce your future monthly commitments; they are tracked separately from savings.",
             "plans": active_plans,
             "monthly_schedule": monthly_schedule,
         }
 
-    # --- Section 10: Personalised Savings Opportunities (Zero Fabrication + Exclusive Attribution) ---
+    # --- Section 10: Defensible, Non-Overlapping Savings Opportunities ---
 
     def _compute_savings_opportunities(
         self,
@@ -1532,18 +1795,26 @@ class SavingsInsightsEngine:
         duplicates: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """
-        Generate strictly evidence-backed, non-overlapping savings recommendations.
-        Each underlying transaction ID can be claimed by AT MOST ONE recommendation
-        so estimated savings are never double-counted.
+        Separate financial insights into defensible, non-overlapping buckets:
+          A. Potentially avoidable bank charges (interest, late fees, FX/DCC; Credit Shield review kept separate)
+          B. User-adjustable discretionary spending (5%, 10%, 15%, 20% or custom — excluding essentials & one-time items)
+          C. Budget overspending alerts (NOT automatically counted as recurring achievable savings!)
+          D. One-time / irregular expenses (excluded from recurring forecasts when marked)
+          E. One-time recoverable duplicate charges (NEVER annualised!)
+        Each underlying transaction ID can be claimed by AT MOST ONE recommendation.
         """
         sorted_months = sorted(ledger.keys())
         window_months = set(sorted_months[-months_window:]) if sorted_months else set()
-        num_months = Decimal(str(max(1, len(window_months))))
+        # Use complete months as denominator where available so incomplete months don't skew recurring averages
+        complete_in_window = [mk for mk in sorted_months if mk in window_months and ledger[mk]["is_complete"]]
+        basis_months = complete_in_window if complete_in_window else [mk for mk in sorted_months if mk in window_months]
+        num_months = Decimal(str(max(1, len(basis_months))))
 
         claimed_tx_ids: Set[int] = set()
         opportunities: List[Dict[str, Any]] = []
+        avoidable_bank_charges: List[Dict[str, Any]] = []
+        reviewable_insurance: List[Dict[str, Any]] = []
 
-        # Helper to select unclaimed transactions matching predicate
         def unclaimed_in_window(predicate) -> List[ClassifiedTx]:
             return [
                 t
@@ -1551,7 +1822,7 @@ class SavingsInsightsEngine:
                 if t.month in window_months and t.id not in claimed_tx_ids and predicate(t)
             ]
 
-        # 1. Avoidable Interest & Late/Overlimit Fees (+ reversals netted)
+        # A1. Potentially Avoidable Interest & Late/Overlimit Fees (+ reversals netted)
         int_late_debits = unclaimed_in_window(
             lambda t: t.bucket == "interest" or (t.bucket == "fee" and t.fee_subtype == "late_penalty_fee")
         )
@@ -1567,30 +1838,33 @@ class SavingsInsightsEngine:
             annual_est = q2(monthly_est * Decimal("12"))
             used_txs = int_late_debits + int_late_waivers
             claimed_tx_ids.update(t.id for t in used_txs)
-            opportunities.append(
-                {
-                    "id": "sav_interest_late_fees",
-                    "title": "Avoid retail interest & late payment fees",
-                    "category": "Bank Interest & Penalties",
-                    "kind": "recurring_monthly",
-                    "estimated_monthly_savings_aed": money_float(monthly_est),
-                    "estimated_annual_savings_aed": money_float(annual_est),
-                    "one_time_savings_aed": 0.0,
-                    "explanation": (
-                        f"You incurred AED {net_int_late} in net interest and late/overlimit penalty fees "
-                        f"across {len(window_months)} analyzed month(s)."
-                    ),
-                    "calculation": f"AED {net_int_late} net interest & late fees ÷ {int(num_months)} month(s) = AED {monthly_est}/month (AED {annual_est}/year).",
-                    "assumptions": [
-                        "Estimated savings assuming you pay the full Total Payment Due before each statement due date.",
-                        "Excludes any fee/interest reversals already credited on your statements.",
-                    ],
-                    "suggested_action": "Enable CardWise payment reminders (e.g., 7 days before due date) and set up full-balance autopay where available.",
-                    "transactions": [t.to_dict() for t in sorted(used_txs, key=lambda x: x.date, reverse=True)],
-                }
-            )
+            item = {
+                "id": "sav_interest_late_fees",
+                "bucket_type": "avoidable_bank_charge",
+                "title": "Avoid future interest and late payment fees",
+                "category": "Interest & Late Fees",
+                "kind": "recurring_monthly",
+                "included_in_potential_total": True,
+                "past_charges_aed": money_float(net_int_late),
+                "estimated_monthly_savings_aed": money_float(monthly_est),
+                "estimated_annual_savings_aed": money_float(annual_est),
+                "one_time_savings_aed": 0.0,
+                "explanation": (
+                    f"Past statements show AED {net_int_late:,.2f} in net interest and late fees across "
+                    f"{len(window_months)} month(s). Past charges cannot be undone, but paying in full each cycle can avoid similar future costs."
+                ),
+                "calculation": f"AED {net_int_late:,.2f} net past interest & late fees ÷ {int(num_months)} representative month(s) = AED {monthly_est:,.2f}/month avoidable future cost.",
+                "assumptions": [
+                    "Past interest charges are already billed; savings apply only to future cycles if you pay the full Total Payment Due on time.",
+                    "Already deducts any interest or late fee reversals credited on your statements.",
+                ],
+                "suggested_action": "Turn on 7-day payment reminders and pay the full Total Payment Due before each due date.",
+                "transactions": [t.to_dict() for t in sorted(used_txs, key=lambda x: x.date, reverse=True)],
+            }
+            opportunities.append(item)
+            avoidable_bank_charges.append(item)
 
-        # 2. Optional Credit Shield / Takaful Insurance
+        # A2. Optional Credit Shield / Takaful Insurance (Reviewable — NOT automatically assumed 100% eliminable!)
         shield_debits = unclaimed_in_window(lambda t: t.bucket == "fee" and t.fee_subtype == "credit_shield")
         shield_waivers = unclaimed_in_window(lambda t: t.bucket == "fee_reversal" and t.fee_subtype == "credit_shield")
         net_shield = max(
@@ -1602,59 +1876,64 @@ class SavingsInsightsEngine:
             annual_est = q2(monthly_est * Decimal("12"))
             used_txs = shield_debits + shield_waivers
             claimed_tx_ids.update(t.id for t in used_txs)
-            opportunities.append(
-                {
-                    "id": "sav_credit_shield",
-                    "title": "Review optional Credit Shield / Takaful add-on",
-                    "category": "Card Add-on Insurance",
-                    "kind": "recurring_monthly",
-                    "estimated_monthly_savings_aed": money_float(monthly_est),
-                    "estimated_annual_savings_aed": money_float(annual_est),
-                    "one_time_savings_aed": 0.0,
-                    "explanation": (
-                        f"Detected AED {net_shield} in Credit Shield / Takaful insurance charges across "
-                        f"{len(window_months)} month(s). Many UAE cards enroll cardholders automatically."
-                    ),
-                    "calculation": f"AED {net_shield} net Credit Shield fees ÷ {int(num_months)} month(s) = AED {monthly_est}/month (AED {annual_est}/year).",
-                    "assumptions": [
-                        "Estimated savings assuming Credit Shield coverage is optional on your card and you choose to opt out.",
-                        "Review whether you need the insurance coverage before cancelling.",
-                    ],
-                    "suggested_action": "Contact your card issuer via mobile app chat or phone to opt out of Credit Shield if you already have separate coverage.",
-                    "transactions": [t.to_dict() for t in sorted(used_txs, key=lambda x: x.date, reverse=True)],
-                }
-            )
+            item = {
+                "id": "sav_credit_shield",
+                "bucket_type": "reviewable_insurance",
+                "title": "Review Credit Shield / Takaful card insurance",
+                "category": "Card Insurance",
+                "kind": "review_optional",
+                "included_in_potential_total": False,
+                "past_charges_aed": money_float(net_shield),
+                "estimated_monthly_savings_aed": money_float(monthly_est),
+                "estimated_annual_savings_aed": money_float(annual_est),
+                "one_time_savings_aed": 0.0,
+                "explanation": (
+                    f"You paid AED {net_shield:,.2f} in Credit Shield / Takaful insurance across {len(window_months)} month(s). "
+                    "Whether to cancel depends on your personal coverage needs and policy terms."
+                ),
+                "calculation": f"AED {net_shield:,.2f} net insurance charges ÷ {int(num_months)} month(s) = AED {monthly_est:,.2f}/month if you decide to opt out.",
+                "assumptions": [
+                    "Not added to automatic savings because cancelling insurance depends on your coverage needs and issuer policy terms.",
+                    "You can add this to your personal Savings Plan if you choose to opt out.",
+                ],
+                "suggested_action": "Check your policy terms and existing insurance cover before deciding whether to keep or cancel.",
+                "transactions": [t.to_dict() for t in sorted(used_txs, key=lambda x: x.date, reverse=True)],
+            }
+            opportunities.append(item)
+            reviewable_insurance.append(item)
 
-        # 3. Foreign Currency / DCC Processing Fees
+        # A3. Foreign Currency / DCC Processing Fees
         fx_debits = unclaimed_in_window(lambda t: t.bucket == "fee" and t.fee_subtype == "fx_dcc_fee")
         net_fx = q2(sum((t.amount for t in fx_debits), ZERO))
         if net_fx >= Decimal("10.00"):
             monthly_est = q2(net_fx / num_months)
             annual_est = q2(monthly_est * Decimal("12"))
             claimed_tx_ids.update(t.id for t in fx_debits)
-            opportunities.append(
-                {
-                    "id": "sav_fx_dcc",
-                    "title": "Reduce foreign currency & DCC markups",
-                    "category": "Foreign Transaction Fees",
-                    "kind": "recurring_monthly",
-                    "estimated_monthly_savings_aed": money_float(monthly_est),
-                    "estimated_annual_savings_aed": money_float(annual_est),
-                    "one_time_savings_aed": 0.0,
-                    "explanation": (
-                        f"Detected AED {net_fx} in foreign transaction / Dynamic Currency Conversion (DCC) fees "
-                        f"across {len(fx_debits)} charge(s)."
-                    ),
-                    "calculation": f"AED {net_fx} FX/DCC fees ÷ {int(num_months)} month(s) = AED {monthly_est}/month (AED {annual_est}/year).",
-                    "assumptions": [
-                        "Estimated upper-bound savings assuming future international spend avoids DCC and uses a 0% FX fee card.",
-                    ],
-                    "suggested_action": "Always choose to pay in local currency abroad (decline AED conversion at terminals) and route foreign spend to a low-FX card.",
-                    "transactions": [t.to_dict() for t in sorted(fx_debits, key=lambda x: x.date, reverse=True)],
-                }
-            )
+            item = {
+                "id": "sav_fx_dcc",
+                "bucket_type": "avoidable_bank_charge",
+                "title": "Avoid foreign currency conversion fees",
+                "category": "Foreign Currency Charges",
+                "kind": "recurring_monthly",
+                "included_in_potential_total": True,
+                "past_charges_aed": money_float(net_fx),
+                "estimated_monthly_savings_aed": money_float(monthly_est),
+                "estimated_annual_savings_aed": money_float(annual_est),
+                "one_time_savings_aed": 0.0,
+                "explanation": (
+                    f"You paid AED {net_fx:,.2f} in foreign currency and Dynamic Currency Conversion (DCC) fees across {len(fx_debits)} charge(s)."
+                ),
+                "calculation": f"AED {net_fx:,.2f} foreign currency fees ÷ {int(num_months)} month(s) = AED {monthly_est:,.2f}/month potential future reduction.",
+                "assumptions": [
+                    "Applies to future international spending if you pay in local currency and use a lower-fee card.",
+                ],
+                "suggested_action": "Pay in local currency when abroad and avoid dynamic AED conversion at terminals.",
+                "transactions": [t.to_dict() for t in sorted(fx_debits, key=lambda x: x.date, reverse=True)],
+            }
+            opportunities.append(item)
+            avoidable_bank_charges.append(item)
 
-        # 4. Subscription Price Increases (only incremental increase, excluding already-claimed txs)
+        # A4. Subscription Price Increases (only incremental increase, excluding already-claimed txs)
         eligible_incs = []
         inc_tx_dicts = []
         inc_monthly_sum = ZERO
@@ -1671,34 +1950,38 @@ class SavingsInsightsEngine:
         if eligible_incs and inc_monthly_sum >= Decimal("2.00"):
             annual_est = q2(inc_monthly_sum * Decimal("12"))
             names = ", ".join(p["display_name"][:28] for p in eligible_incs[:3])
-            opportunities.append(
-                {
-                    "id": "sav_sub_price_increases",
-                    "title": f"Review {len(eligible_incs)} subscription price increase(s)",
-                    "category": "Recurring Subscriptions",
-                    "kind": "recurring_monthly",
-                    "estimated_monthly_savings_aed": money_float(inc_monthly_sum),
-                    "estimated_annual_savings_aed": money_float(annual_est),
-                    "one_time_savings_aed": 0.0,
-                    "explanation": (
-                        f"Detected recurring price increases on {names}, adding AED {inc_monthly_sum}/month "
-                        f"compared to your earlier billing rates."
-                    ),
-                    "calculation": f"Sum of detected monthly-equivalent price increases = AED {inc_monthly_sum}/month (AED {annual_est}/year).",
-                    "assumptions": [
-                        "Counts only the incremental price increase (not full subscription value) to avoid overestimating savings.",
-                        "Assumes downgrading tier, switching to an annual bundle, or negotiating retention pricing.",
-                    ],
-                    "suggested_action": "Review the flagged subscriptions below and check for lower tiers, annual discounts, or cancel unused plans.",
-                    "transactions": inc_tx_dicts,
-                }
-            )
+            item = {
+                "id": "sav_sub_price_increases",
+                "bucket_type": "subscription_increase",
+                "title": f"Review {len(eligible_incs)} subscription price increase(s)",
+                "category": "Recurring Subscriptions",
+                "kind": "recurring_monthly",
+                "included_in_potential_total": True,
+                "past_charges_aed": money_float(inc_monthly_sum),
+                "estimated_monthly_savings_aed": money_float(inc_monthly_sum),
+                "estimated_annual_savings_aed": money_float(annual_est),
+                "one_time_savings_aed": 0.0,
+                "explanation": (
+                    f"{names} increased by AED {inc_monthly_sum:,.2f}/month compared to your earlier statements."
+                ),
+                "calculation": f"Incremental monthly price increases = AED {inc_monthly_sum:,.2f}/month (only the increase is counted, not the full plan cost).",
+                "assumptions": [
+                    "Counts only the price increase — never the entire subscription cost.",
+                    "Assumes switching to a lower tier, annual bundle, or cancelling if unused.",
+                ],
+                "suggested_action": "Review the flagged subscriptions and downgrade or cancel any plan you no longer use.",
+                "transactions": inc_tx_dicts,
+            }
+            opportunities.append(item)
+            avoidable_bank_charges.append(item)
 
-        # 5. Potential Duplicate Charges (strictly ONE-TIME recoverable — NOT inflated into recurring monthly!)
+        # E. Potential Duplicate Charges (strictly ONE-TIME recoverable — NEVER annualised!)
         dup_candidates = [
             d
             for d in duplicates
-            if not d.get("excluded_from_totals") and d.get("confidence") == "high"
+            if not d.get("excluded_from_totals")
+            and d.get("confidence") == "high"
+            and d.get("group_key") not in self.dismissed_alerts
         ]
         dup_recoverable = ZERO
         dup_txs = []
@@ -1717,33 +2000,101 @@ class SavingsInsightsEngine:
             opportunities.append(
                 {
                     "id": "sav_possible_duplicates",
-                    "title": "Verify & dispute potential duplicate charge(s)",
-                    "category": "Duplicate Charge Recovery",
+                    "bucket_type": "one_time_recoverable",
+                    "title": "Check possible duplicate charge(s)",
+                    "category": "Possible Duplicate Recovery",
                     "kind": "one_time_recoverable",
+                    "included_in_potential_total": False,
                     "estimated_monthly_savings_aed": 0.0,
                     "estimated_annual_savings_aed": 0.0,
                     "one_time_savings_aed": money_float(dup_recoverable),
                     "explanation": (
-                        f"Found {len(dup_candidates)} high-confidence same-day duplicate charge group(s) "
-                        f"totaling AED {dup_recoverable} in extra charges."
+                        f"{len(dup_candidates)} identical same-day charge(s) totaling AED {dup_recoverable:,.2f} may be duplicates."
                     ),
-                    "calculation": f"Extra same-day duplicate charge(s) = AED {dup_recoverable} one-time potential recovery.",
+                    "calculation": f"Extra identical same-day charge(s) = AED {dup_recoverable:,.2f} one-time potential recovery (never multiplied by 12).",
                     "assumptions": [
-                        "Classified strictly as a one-time recovery (not multiplied by 12 months).",
-                        "Applicable only if the repeat charge was unintended and successfully refunded or disputed.",
+                        "One-time recovery only — never included in recurring monthly or annual savings.",
+                        "Applies only if the repeat charge was unintentional and refunded by the merchant or bank.",
                     ],
-                    "suggested_action": "Confirm whether the repeat same-day charges were intentional; if not, request a reversal from the merchant or file a card dispute.",
+                    "suggested_action": "Confirm whether both charges were intentional; dispute unintended duplicates with your bank.",
                     "transactions": dup_txs,
                 }
             )
 
-        # 6. Category Budget Overruns (only using unclaimed purchase transactions in active comparable month)
+        # B. User-Adjustable Discretionary Spending (5%, 10%, 15%, 20% or custom)
+        # Strictly excludes essential categories AND excludes transactions marked exclude_from_recurring=True AND claimed tx IDs!
+        excluded_cats_plan: Set[str] = set()
+        if self.savings_plan_row and self.savings_plan_row.excluded_categories_json:
+            try:
+                excluded_cats_plan = set(json.loads(self.savings_plan_row.excluded_categories_json))
+            except Exception:
+                excluded_cats_plan = set()
+
+        discretionary_cards: List[Dict[str, Any]] = []
+        if cur_mk and cur_mk in ledger:
+            disc_txs_by_cat: Dict[str, List[ClassifiedTx]] = defaultdict(list)
+            for t in ledger[cur_mk]["_purchase_and_refund_txs"]:
+                if t.category_name not in DISCRETIONARY_CATEGORIES:
+                    continue
+                if t.exclude_from_recurring:
+                    continue
+                if t.id in claimed_tx_ids:
+                    continue
+                disc_txs_by_cat[t.category_name].append(t)
+
+            for cat_name, cat_txs in disc_txs_by_cat.items():
+                gross_c = sum((t.amount for t in cat_txs if t.bucket == "purchase"), ZERO)
+                ref_c = sum((t.amount for t in cat_txs if t.bucket == "merchant_refund"), ZERO)
+                net_c = max(ZERO, q2(gross_c - ref_c))
+                if net_c < Decimal("100.00"):
+                    continue
+                # Representative baseline: if multiple complete months exist, also compute trailing complete average (excluding one-time)
+                rep_vals = []
+                for mk in complete_in_window[-3:]:
+                    m_txs = [
+                        t
+                        for t in ledger[mk]["_purchase_and_refund_txs"]
+                        if t.category_name == cat_name and not t.exclude_from_recurring and t.id not in claimed_tx_ids
+                    ]
+                    if m_txs:
+                        mg = sum((t.amount for t in m_txs if t.bucket == "purchase"), ZERO)
+                        mr = sum((t.amount for t in m_txs if t.bucket == "merchant_refund"), ZERO)
+                        rep_vals.append(max(ZERO, q2(mg - mr)))
+                avg_rep = q2(sum(rep_vals, ZERO) / Decimal(str(len(rep_vals)))) if rep_vals else net_c
+                friendly = cat_name.replace("Food & Dining", "dining").replace("Shopping & Retail", "shopping").replace("Entertainment & Leisure", "entertainment").lower()
+                discretionary_cards.append(
+                    {
+                        "id": f"disc_{cat_name.lower().replace(' ', '_').replace('&', 'and')}",
+                        "category_name": cat_name,
+                        "title": f"Reduce {friendly} expenses",
+                        "is_excluded_by_user": cat_name in excluded_cats_plan,
+                        "current_month_spend_aed": money_float(net_c),
+                        "current_month_label": format_month_label(cur_mk),
+                        "representative_monthly_spend_aed": money_float(avg_rep),
+                        "default_reduction_pct": 15,
+                        "preset_options": [
+                            {"pct": pct, "monthly_saving_aed": money_float(q2(net_c * Decimal(str(pct)) / Decimal("100")))}
+                            for pct in (5, 10, 15, 20)
+                        ],
+                        "explanation": f"You spent AED {net_c:,.2f} on {friendly} in {format_month_label(cur_mk)}.",
+                        "calculation": f"15% reduction on AED {net_c:,.2f} = AED {q2(net_c * Decimal('15') / Decimal('100')):,.2f}/month potential saving (adjustable to 5%, 10%, 15%, 20%, or custom).",
+                        "assumptions": [
+                            "Based on regular purchases in this category after refunds; excludes any transactions you marked as one-time or non-recurring.",
+                            "Not automatically counted as savings until you choose a reduction percentage and add it to your Savings Plan.",
+                        ],
+                        "transactions": [t.to_dict() for t in sorted(cat_txs, key=lambda x: x.amount, reverse=True)],
+                    }
+                )
+            discretionary_cards.sort(key=lambda x: x["current_month_spend_aed"], reverse=True)
+
+        # C. Budget Overspending Alerts (SEPARATE — NEVER automatically treated as recurring savings!)
+        budget_overruns: List[Dict[str, Any]] = []
         if cur_mk and cur_mk in ledger and self.user_budgets:
             for cat_name, budget_amt in sorted(self.user_budgets.items()):
                 cat_txs = [
                     t
                     for t in ledger[cur_mk]["_purchase_and_refund_txs"]
-                    if t.category_name == cat_name and t.id not in claimed_tx_ids
+                    if t.category_name == cat_name
                 ]
                 if not cat_txs:
                     continue
@@ -1751,34 +2102,68 @@ class SavingsInsightsEngine:
                 cat_ref = sum((t.amount for t in cat_txs if t.bucket == "merchant_refund"), ZERO)
                 cat_net = max(ZERO, q2(cat_gross - cat_ref))
                 overrun = q2(cat_net - budget_amt)
-                if overrun >= Decimal("50.00"):
-                    annual_est = q2(overrun * Decimal("12"))
-                    claimed_tx_ids.update(t.id for t in cat_txs)
-                    opportunities.append(
+                if overrun >= Decimal("1.00"):
+                    # Also show spend excluding any transactions marked one-time
+                    reg_txs = [t for t in cat_txs if not t.exclude_from_recurring]
+                    reg_gross = sum((t.amount for t in reg_txs if t.bucket == "purchase"), ZERO)
+                    reg_ref = sum((t.amount for t in reg_txs if t.bucket == "merchant_refund"), ZERO)
+                    reg_net = max(ZERO, q2(reg_gross - reg_ref))
+                    is_essential = cat_name in ESSENTIAL_CATEGORIES
+                    budget_overruns.append(
                         {
-                            "id": f"sav_budget_{cat_name.lower().replace(' ', '_')}",
-                            "title": f"Bring {cat_name} back within your AED {budget_amt} budget",
-                            "category": f"Budget Variance ({cat_name})",
-                            "kind": "recurring_monthly",
-                            "estimated_monthly_savings_aed": money_float(overrun),
-                            "estimated_annual_savings_aed": money_float(annual_est),
-                            "one_time_savings_aed": 0.0,
+                            "id": f"budget_alert_{cat_name.lower().replace(' ', '_').replace('&', 'and')}",
+                            "category_id": self.user_budget_cat_ids.get(cat_name),
+                            "category_name": cat_name,
+                            "month_label": format_month_label(cur_mk),
+                            "actual_spend_aed": money_float(cat_net),
+                            "regular_spend_excluding_one_time_aed": money_float(reg_net),
+                            "budget_aed": money_float(budget_amt),
+                            "over_budget_aed": money_float(overrun),
+                            "is_essential": is_essential,
                             "explanation": (
-                                f"In {format_month_label(cur_mk)}, net {cat_name} spend was AED {cat_net} "
-                                f"against your monthly budget of AED {budget_amt} (+AED {overrun} over budget)."
+                                f"You spent AED {cat_net:,.2f} on {cat_name} in {format_month_label(cur_mk)}, "
+                                f"which is AED {overrun:,.2f} over your AED {budget_amt:,.2f} budget."
+                                + (
+                                    " Because this is an essential category, the overrun is shown as a budget alert — not counted as automatic savings."
+                                    if is_essential
+                                    else " Shown as a budget alert — not automatically counted as recurring savings."
+                                )
                             ),
-                            "calculation": f"AED {cat_net} actual − AED {budget_amt} budget = AED {overrun}/month (AED {annual_est}/year).",
-                            "assumptions": [
-                                "Estimated savings if future monthly spend in this category stays at or below your self-set budget.",
-                                "Excludes transactions already counted in fee, subscription, or duplicate opportunities.",
-                            ],
-                            "suggested_action": f"Review the top {cat_name} transactions below and adjust weekly spending caps or update your budget if seasonal.",
                             "transactions": [t.to_dict() for t in sorted(cat_txs, key=lambda x: x.amount, reverse=True)],
                         }
                     )
+            budget_overruns.sort(key=lambda x: x["over_budget_aed"], reverse=True)
 
+        # D. One-Time & Irregular Expense Candidates (current window, >= AED 500 or user-classified)
+        one_time_expenses: List[Dict[str, Any]] = []
+        for t in self.all_txs:
+            if t.month not in window_months or t.bucket != "purchase":
+                continue
+            if t.user_classification or (t.suggested_classification and t.amount >= Decimal("500.00")):
+                one_time_expenses.append(
+                    {
+                        "tx_id": t.id,
+                        "date": t.date.isoformat(),
+                        "description": t.description,
+                        "category_name": t.category_name,
+                        "amount_aed": money_float(t.amount),
+                        "card_label": f"{t.card_bank} {t.card_name} (*{t.card_last4})".strip(),
+                        "user_classification": t.user_classification,
+                        "user_classification_label": ONE_TIME_CLASSIFICATION_LABELS.get(t.user_classification or "", None),
+                        "suggested_classification": t.suggested_classification,
+                        "suggested_classification_label": ONE_TIME_CLASSIFICATION_LABELS.get(t.suggested_classification or "", None),
+                        "exclude_from_recurring": t.exclude_from_recurring,
+                    }
+                )
+        one_time_expenses.sort(key=lambda x: (not x["exclude_from_recurring"], -x["amount_aed"]))
+
+        # Strictly defensible potential recurring monthly savings: ONLY avoidable bank charges + subscription price increases
+        # (NEVER full budget overruns, NEVER essential bills, NEVER one-time charges, NEVER unreviewed insurance!)
         total_monthly_recurring = q2(
-            sum((D(o["estimated_monthly_savings_aed"]) for o in opportunities if o["kind"] == "recurring_monthly"), ZERO)
+            sum(
+                (D(o["estimated_monthly_savings_aed"]) for o in opportunities if o.get("included_in_potential_total")),
+                ZERO,
+            )
         )
         total_annual_recurring = q2(total_monthly_recurring * Decimal("12"))
         total_one_time = q2(
@@ -1789,8 +2174,229 @@ class SavingsInsightsEngine:
             "estimated_monthly_recurring_savings_aed": money_float(total_monthly_recurring),
             "estimated_annual_recurring_savings_aed": money_float(total_annual_recurring),
             "one_time_recoverable_savings_aed": money_float(total_one_time),
-            "double_count_protection": "Active — each underlying transaction is attributed to at most one recommendation.",
+            "has_defensible_potential_savings": total_monthly_recurring > ZERO or total_one_time > ZERO,
+            "double_count_protection": "Active — each transaction is counted at most once, budget overruns are separated from savings, and one-time items are never annualised.",
             "recommendations": opportunities,
+            "avoidable_bank_charges": avoidable_bank_charges,
+            "reviewable_insurance": reviewable_insurance,
+            "discretionary_spending": discretionary_cards,
+            "budget_overruns": budget_overruns,
+            "one_time_expenses": one_time_expenses[:30],
+        }
+
+    # --- Interactive Savings Plan (Strictly Separated from Potential & Measured Reductions) ---
+
+    def _compute_savings_plan(
+        self,
+        savings_opportunities: Dict[str, Any],
+        savings_target: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        selected_items: List[Dict[str, Any]] = []
+        excluded_categories: List[str] = []
+        monthly_target = ZERO
+        notes = None
+        has_saved_plan = False
+
+        if self.savings_plan_row:
+            has_saved_plan = True
+            monthly_target = D(self.savings_plan_row.monthly_target_aed)
+            notes = self.savings_plan_row.notes
+            try:
+                selected_items = json.loads(self.savings_plan_row.selected_items_json or "[]")
+            except Exception:
+                selected_items = []
+            try:
+                excluded_categories = json.loads(self.savings_plan_row.excluded_categories_json or "[]")
+            except Exception:
+                excluded_categories = []
+        elif self.savings_target:
+            monthly_target = D(self.savings_target.monthly_target_aed)
+            notes = self.savings_target.notes
+
+        # Deduplicate by id and separate recurring planned monthly savings vs one-time items
+        seen_ids: Set[str] = set()
+        clean_items = []
+        planned_monthly = ZERO
+        planned_one_time = ZERO
+        for it in selected_items:
+            iid = str(it.get("id") or "")
+            if not iid or iid in seen_ids:
+                continue
+            seen_ids.add(iid)
+            amt = max(ZERO, D(it.get("planned_monthly_aed", 0)))
+            is_ot = bool(it.get("is_one_time", False))
+            if is_ot:
+                planned_one_time = q2(planned_one_time + amt)
+            else:
+                planned_monthly = q2(planned_monthly + amt)
+            clean_items.append(it)
+
+        remaining_target = max(ZERO, q2(monthly_target - planned_monthly))
+        progress_pct = (
+            float(min(Decimal("100"), (planned_monthly / monthly_target) * Decimal("100")).quantize(Decimal("0.1")))
+            if monthly_target > ZERO
+            else 0.0
+        )
+        estimated_annual_benefit = q2(planned_monthly * Decimal("12"))
+
+        return {
+            "has_saved_plan": has_saved_plan,
+            "monthly_target_aed": money_float(monthly_target),
+            "planned_monthly_savings_aed": money_float(planned_monthly),
+            "planned_one_time_savings_aed": money_float(planned_one_time),
+            "remaining_target_aed": money_float(remaining_target),
+            "progress_pct": progress_pct,
+            "estimated_annual_benefit_aed": money_float(estimated_annual_benefit),
+            "selected_items": clean_items,
+            "excluded_categories": excluded_categories,
+            "notes": notes,
+            # Strict three-way distinction: Potential vs Planned vs Measured
+            "distinction": {
+                "potential_monthly_aed": savings_opportunities["estimated_monthly_recurring_savings_aed"],
+                "planned_monthly_aed": money_float(planned_monthly),
+                "measured_cumulative_aed": savings_target["cumulative_saved_aed"],
+                "measured_months_tracked": savings_target["months_tracked"],
+            },
+        }
+
+    # --- Unified Alerts Tab (with Persistent Dismissals & Plain-English Messaging) ---
+
+    def _compute_unified_alerts(
+        self,
+        ledger: Dict[str, Dict[str, Any]],
+        cur_mk: Optional[str],
+        subscriptions: List[Dict[str, Any]],
+        price_increases: List[Dict[str, Any]],
+        unusual_spending: List[Dict[str, Any]],
+        possible_duplicates: List[Dict[str, Any]],
+        bank_fees_breakdown: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        active_alerts: List[Dict[str, Any]] = []
+        dismissed_items: List[Dict[str, Any]] = []
+
+        def _push(alert: Dict[str, Any]):
+            d_rec = self.dismissed_alerts.get(alert["alert_key"])
+            if d_rec:
+                dismissed_items.append({**alert, "resolution": d_rec.resolution})
+            else:
+                active_alerts.append(alert)
+
+        # 1. Possible duplicate transactions
+        for dup in possible_duplicates:
+            if dup.get("excluded_from_totals"):
+                continue
+            txs = dup.get("transactions") or []
+            dates = [t.get("date") for t in txs if t.get("date")]
+            same_day = dup.get("reason") == "same_day_duplicate"
+            amt = float(dup.get("amount") or 0)
+            merch = dup.get("merchant") or "Merchant"
+            _push(
+                {
+                    "alert_key": dup["group_key"],
+                    "alert_type": "duplicate",
+                    "severity": "high" if same_day else "medium",
+                    "title": f"Possible duplicate {merch.title()} payment",
+                    "summary": (
+                        f"Two payments of AED {amt:,.2f} appeared on {dates[0]}."
+                        if same_day and dates
+                        else f"Two payments of AED {amt:,.2f} appeared within two days ({' and '.join(dates[:2])})."
+                    ),
+                    "amount_aed": amt,
+                    "dates": dates[:4],
+                    "transactions": txs,
+                }
+            )
+
+        # 2. Higher-than-usual spending (NEVER calls anything fraudulent!)
+        for u in unusual_spending:
+            txs = u.get("transactions") or []
+            # Skip single tx alerts if user already classified the tx as one-time/expected
+            if u.get("kind") == "unusual_transaction" and len(txs) == 1 and txs[0].get("user_classification"):
+                continue
+            _push(
+                {
+                    "alert_key": u["id"],
+                    "alert_type": "unusual",
+                    "severity": u.get("severity", "medium"),
+                    "title": u["title"].replace("Outlier transaction", "Higher than usual spend").replace("Unusually high charge", "Higher than usual payment"),
+                    "summary": u["explanation"],
+                    "amount_aed": u["amount"],
+                    "dates": [u["date"]],
+                    "tx_id": txs[0]["id"] if len(txs) == 1 else None,
+                    "transactions": txs,
+                }
+            )
+
+        # 3. Subscription price increases
+        for inc in price_increases:
+            key = f"sub_inc_{inc['merchant_key']}_{inc['effective_date']}"
+            _push(
+                {
+                    "alert_key": key,
+                    "alert_type": "subscription_increase",
+                    "severity": "medium",
+                    "title": f"{inc['display_name']} increased in price",
+                    "summary": (
+                        f"Went up from AED {inc['previous_amount']:,.2f} to AED {inc['current_amount']:,.2f} "
+                        f"(+AED {inc['increase_amount']:,.2f} per billing cycle)."
+                    ),
+                    "amount_aed": inc["increase_amount"],
+                    "dates": [inc["previous_date"], inc["effective_date"]],
+                    "transactions": inc.get("transactions", []),
+                }
+            )
+
+        # 4. Unexpected bank charges in selected period (interest, late fees, FX fees, insurance)
+        if cur_mk and cur_mk in ledger:
+            cur_fee_txs = [
+                t
+                for t in ledger[cur_mk]["_fee_interest_txs"]
+                if t.bucket in {"interest", "fee"} and t.amount >= Decimal("5.00")
+            ]
+            for ft in cur_fee_txs:
+                label = FEE_SUBTYPE_LABELS.get(ft.fee_subtype or "", "Bank charge")
+                _push(
+                    {
+                        "alert_key": f"unexpected_charge_{ft.id}",
+                        "alert_type": "unexpected_charge",
+                        "severity": "high" if ft.bucket == "interest" or ft.fee_subtype == "late_penalty_fee" else "medium",
+                        "title": f"Bank charge: {label}",
+                        "summary": f"{ft.description} of AED {ft.amount:,.2f} on {ft.card_bank} (*{ft.card_last4}) on {ft.date.isoformat()}.",
+                        "amount_aed": money_float(ft.amount),
+                        "dates": [ft.date.isoformat()],
+                        "transactions": [ft.to_dict()],
+                    }
+                )
+
+        # 5. Missing statement alerts for cards without data in the active reporting month
+        if cur_mk and cur_mk in ledger and not self.card_id:
+            for cid in ledger[cur_mk]["missing_card_ids"]:
+                card_obj = self.cards.get(cid)
+                if not card_obj:
+                    continue
+                cname = f"{card_obj.bank} {card_obj.name} (*{card_obj.last4})".strip()
+                _push(
+                    {
+                        "alert_key": f"missing_stmt_{cur_mk}_{cid}",
+                        "alert_type": "missing_statement",
+                        "severity": "low",
+                        "title": f"Missing {format_month_label(cur_mk)} statement for {cname}",
+                        "summary": f"No transactions were imported for {cname} in {format_month_label(cur_mk)}. Missing statements are not treated as zero spending.",
+                        "amount_aed": 0.0,
+                        "dates": [cur_mk],
+                        "transactions": [],
+                    }
+                )
+
+        return {
+            "active_count": len(active_alerts),
+            "dismissed_count": len(dismissed_items),
+            "items": active_alerts,
+            "dismissed": dismissed_items,
+            "subscription_detection_note": (
+                "Two months of statements can suggest monthly subscriptions, while quarterly and annual subscriptions "
+                "require longer history or your manual confirmation."
+            ),
         }
 
     # --- Section 12: Savings Target Tracking Across Future Statement Uploads ---
@@ -1800,17 +2406,22 @@ class SavingsInsightsEngine:
         ledger: Dict[str, Dict[str, Any]],
         cur_mk: Optional[str],
     ) -> Dict[str, Any]:
-        # Compute suggested baseline from latest complete months (up to 3)
+        # Compute suggested baseline from latest complete months (up to 3), excluding user-marked one-time expenses
         complete_mks = [mk for mk in sorted(ledger.keys()) if ledger[mk]["is_complete"]]
         recent_complete = complete_mks[-3:]
         if recent_complete:
-            suggested_baseline = q2(
-                sum(
-                    (ledger[mk]["net_purchases"] + ledger[mk]["interest_and_fees"] for mk in recent_complete),
+            monthly_regular_totals = []
+            for mk in recent_complete:
+                reg_p = sum(
+                    (t.amount for t in ledger[mk]["_purchase_and_refund_txs"] if t.bucket == "purchase" and not t.exclude_from_recurring),
                     ZERO,
                 )
-                / Decimal(str(len(recent_complete)))
-            )
+                reg_r = sum(
+                    (t.amount for t in ledger[mk]["_purchase_and_refund_txs"] if t.bucket == "merchant_refund" and not t.exclude_from_recurring),
+                    ZERO,
+                )
+                monthly_regular_totals.append(max(ZERO, q2(reg_p - reg_r)) + ledger[mk]["interest_and_fees"])
+            suggested_baseline = q2(sum(monthly_regular_totals, ZERO) / Decimal(str(len(recent_complete))))
         elif cur_mk and cur_mk in ledger:
             suggested_baseline = q2(ledger[cur_mk]["net_purchases"] + ledger[cur_mk]["interest_and_fees"])
         else:
@@ -1906,22 +2517,102 @@ class SavingsInsightsEngine:
             ledger, requested_month=requested_month
         )
 
-        # 1. Monthly Spending Comparison
+        # 1. Monthly Spending Comparison + Statement Coverage Parity & Like-for-Like Comparison
         cur_row = ledger.get(cur_mk) if cur_mk else None
         prev_row = ledger.get(prev_mk) if prev_mk else None
         mtd_pace = self._compute_mtd_pace(ledger, incomplete_mk)
+
+        coverage_comparable = is_comparable
+        coverage_warning = None
+        like_for_like = None
 
         if cur_row and prev_row:
             np_delta = q2(cur_row["net_purchases"] - prev_row["net_purchases"])
             np_pct = pct_change(cur_row["net_purchases"], prev_row["net_purchases"])
             out_delta = q2(cur_row["total_outflow"] - prev_row["total_outflow"])
             out_pct = pct_change(cur_row["total_outflow"], prev_row["total_outflow"])
+
+            cur_cids = cur_row["card_ids_present"]
+            prev_cids = prev_row["card_ids_present"]
+            common_cids = cur_cids & prev_cids
+            added_cids = cur_cids - prev_cids
+            missing_cur_cids = prev_cids - cur_cids
+
+            if cur_cids != prev_cids:
+                coverage_comparable = False
+                is_comparable = False
+                coverage_warning = (
+                    f"{cur_row['label']} includes {len(cur_cids)} {'card' if len(cur_cids) == 1 else 'cards'} "
+                    f"while {prev_row['label']} only has statements from {len(prev_cids)} "
+                    f"{'card' if len(prev_cids) == 1 else 'cards'}. Total figures are not directly comparable — "
+                    "missing statements are never treated as zero spending."
+                )
+                if common_cids:
+                    cur_lfl_g = sum((t.amount for t in cur_row["_purchase_and_refund_txs"] if t.bucket == "purchase" and t.card_id in common_cids), ZERO)
+                    cur_lfl_r = sum((t.amount for t in cur_row["_purchase_and_refund_txs"] if t.bucket == "merchant_refund" and t.card_id in common_cids), ZERO)
+                    cur_lfl_net = max(ZERO, q2(cur_lfl_g - cur_lfl_r))
+
+                    prev_lfl_g = sum((t.amount for t in prev_row["_purchase_and_refund_txs"] if t.bucket == "purchase" and t.card_id in common_cids), ZERO)
+                    prev_lfl_r = sum((t.amount for t in prev_row["_purchase_and_refund_txs"] if t.bucket == "merchant_refund" and t.card_id in common_cids), ZERO)
+                    prev_lfl_net = max(ZERO, q2(prev_lfl_g - prev_lfl_r))
+
+                    lfl_delta = q2(cur_lfl_net - prev_lfl_net)
+                    like_for_like = {
+                        "common_cards_count": len(common_cids),
+                        "common_card_names": [
+                            f"{self.cards[c].bank} {self.cards[c].name} (*{self.cards[c].last4})".strip()
+                            for c in sorted(common_cids)
+                            if c in self.cards
+                        ],
+                        "newly_added_cards_in_current": [
+                            f"{self.cards[c].bank} {self.cards[c].name} (*{self.cards[c].last4})".strip()
+                            for c in sorted(added_cids)
+                            if c in self.cards
+                        ],
+                        "missing_cards_in_current": [
+                            f"{self.cards[c].bank} {self.cards[c].name} (*{self.cards[c].last4})".strip()
+                            for c in sorted(missing_cur_cids)
+                            if c in self.cards
+                        ],
+                        "current_net_purchases_aed": money_float(cur_lfl_net),
+                        "previous_net_purchases_aed": money_float(prev_lfl_net),
+                        "delta_aed": money_float(lfl_delta),
+                        "delta_pct": pct_change(cur_lfl_net, prev_lfl_net),
+                    }
         else:
             np_delta, np_pct, out_delta, out_pct = ZERO, None, ZERO, None
 
+        # Plain-English personalised summary sentence for Overview Tab
+        if not cur_row:
+            personalised_summary = "Import your UAE credit card statements to see your spending, bank charges, and personalised savings plan."
+        elif coverage_warning and like_for_like:
+            dir_word = "rose" if like_for_like["delta_aed"] > 0 else "dropped"
+            pct_txt = f" ({abs(like_for_like['delta_pct']):.1f}%)" if like_for_like["delta_pct"] is not None else ""
+            personalised_summary = (
+                f"On the {like_for_like['common_cards_count']} card(s) with statements in both months, "
+                f"purchases after refunds {dir_word} by AED {abs(like_for_like['delta_aed']):,.2f}{pct_txt} "
+                f"from {prev_row['label']} to {cur_row['label']}."
+            )
+        elif prev_row and is_comparable and np_pct is not None:
+            dir_word = "increased" if np_delta > 0 else ("decreased" if np_delta < 0 else "stayed steady")
+            personalised_summary = (
+                f"In {cur_row['label']}, your purchases after refunds {dir_word} by "
+                f"AED {abs(money_float(np_delta)):,.2f} ({abs(np_pct):.1f}%) compared with {prev_row['label']}."
+            )
+        else:
+            personalised_summary = (
+                f"In {cur_row['label']} ({cur_row['reporting_date_range']}), you spent "
+                f"AED {money_float(cur_row['net_purchases']):,.2f} on purchases after refunds across "
+                f"{cur_row['cards_count']} {'card' if cur_row['cards_count'] == 1 else 'cards'}."
+            )
+
         monthly_comparison = {
             "is_comparable": is_comparable,
+            "coverage_comparable": coverage_comparable,
+            "coverage_warning": coverage_warning,
             "comparison_note": comparison_note,
+            "personalised_summary": personalised_summary,
+            "like_for_like": like_for_like,
             "current_month": self._serialize_month_row(cur_row, include_txs=True) if cur_row else None,
             "previous_month": self._serialize_month_row(prev_row, include_txs=True) if prev_row else None,
             "net_purchases_delta_aed": money_float(np_delta),
@@ -1937,7 +2628,7 @@ class SavingsInsightsEngine:
         # 3. Top 10 Merchants
         top_merchants = self._compute_top_merchants(ledger, window)
 
-        # 4. Spending Trends (3, 6, 12 months)
+        # 4. Spending Trends (3, 6, 12 months) with coverage metadata
         spending_trends = self._compute_trends(ledger)
 
         # 5 & 6. Recurring Subscriptions & Price Increases
@@ -1951,10 +2642,17 @@ class SavingsInsightsEngine:
         # 8. Possible Duplicates
         possible_duplicates = self._compute_possible_duplicates()
 
-        # 9. Bank Fee & Interest Breakdown
+        # 9. Bank Fee & Interest Breakdown (with actual reporting period dates!)
         bank_fees_breakdown = self._compute_bank_fees_breakdown(ledger, window)
+        sorted_mks = sorted(ledger.keys())
+        win_mks = sorted_mks[-window:] if sorted_mks else []
+        bank_fees_breakdown["reporting_period_label"] = (
+            f"{ledger[win_mks[0]]['label']} – {ledger[win_mks[-1]]['label']}"
+            if len(win_mks) >= 2
+            else (ledger[win_mks[0]]["label"] if win_mks else "No statements")
+        )
 
-        # 10. Personalised Savings Opportunities
+        # 10. Defensible Personalised Savings Opportunities
         savings_opportunities = self._compute_savings_opportunities(
             ledger=ledger,
             cur_mk=cur_mk,
@@ -1963,40 +2661,73 @@ class SavingsInsightsEngine:
             duplicates=possible_duplicates,
         )
 
-        # 11. EMI Completion Timeline
+        # 11. EMI Completion Timeline (reconciled with selected month!)
         emi_timeline = self._compute_emi_timeline()
+        recorded_emi_in_month = money_float(cur_row["emi_repayments"]) if cur_row else 0.0
+        emi_timeline["emi_principal_recorded_in_month_aed"] = recorded_emi_in_month
+        emi_timeline["selected_month_label"] = cur_row["label"] if cur_row else None
+        if abs(recorded_emi_in_month - emi_timeline["current_scheduled_monthly_emi_aed"]) >= 0.05 and emi_timeline["active_plans_count"] > 0:
+            emi_timeline["reconciliation_note"] = (
+                f"{cur_row['label'] if cur_row else 'Selected month'} statements show AED {recorded_emi_in_month:,.2f} "
+                f"in instalment principal paid, while {emi_timeline['active_plans_count']} active instalment plan(s) "
+                f"across your statements total AED {emi_timeline['current_scheduled_monthly_emi_aed']:,.2f}/month."
+            )
+        else:
+            emi_timeline["reconciliation_note"] = None
 
-        # 12. Monthly Financial Summary + Savings Target Tracker
+        # 12. Savings Target (Measured) + Interactive Savings Plan (Planned) + Unified Alerts
         savings_target = self._compute_savings_target_progress(ledger, cur_mk)
+        savings_plan = self._compute_savings_plan(savings_opportunities, savings_target)
+        alerts = self._compute_unified_alerts(
+            ledger=ledger,
+            cur_mk=cur_mk,
+            subscriptions=subscriptions,
+            price_increases=price_increases,
+            unusual_spending=unusual_spending,
+            possible_duplicates=possible_duplicates,
+            bank_fees_breakdown=bank_fees_breakdown,
+        )
 
         monthly_summary = {
             "reporting_month": cur_mk,
             "reporting_label": format_month_label(cur_mk) if cur_mk else None,
+            "reporting_date_range": cur_row["reporting_date_range"] if cur_row else None,
             "is_complete": cur_row["is_complete"] if cur_row else False,
             "completeness_reason": cur_row["completeness_reason"] if cur_row else "No statements uploaded yet",
+            "cards_covered_count": cur_row["cards_count"] if cur_row else 0,
+            "total_cards_count": len(self.cards),
             "available_months": [
                 {
                     "month": mk,
                     "label": ledger[mk]["label"],
                     "is_complete": ledger[mk]["is_complete"],
+                    "cards_count": ledger[mk]["cards_count"],
                 }
                 for mk in sorted(ledger.keys(), reverse=True)
             ],
+            "gross_purchases_aed": money_float(cur_row["gross_purchases"]) if cur_row else 0.0,
             "net_purchases_aed": money_float(cur_row["net_purchases"]) if cur_row else 0.0,
-            "emi_repayments_aed": money_float(cur_row["emi_repayments"]) if cur_row else 0.0,
+            "emi_repayments_aed": recorded_emi_in_month,
             "interest_aed": money_float(cur_row["interest"]) if cur_row else 0.0,
             "bank_fees_aed": money_float(cur_row["bank_fees"]) if cur_row else 0.0,
+            "interest_and_fees_aed": money_float(cur_row["interest_and_fees"]) if cur_row else 0.0,
             "merchant_refunds_aed": money_float(cur_row["merchant_refunds"]) if cur_row else 0.0,
+            "cashback_credits_aed": money_float(cur_row["cashback_credits"]) if cur_row else 0.0,
+            "reversals_aed": money_float(cur_row["reversals"]) if cur_row else 0.0,
             "total_outflow_aed": money_float(cur_row["total_outflow"]) if cur_row else 0.0,
+            "total_net_card_charges_aed": money_float(cur_row["total_net_card_charges"]) if cur_row else 0.0,
             "card_repayments_excluded_aed": money_float(cur_row["card_repayments"]) if cur_row else 0.0,
             "active_subscriptions_monthly_aed": money_float(total_sub_monthly),
             "estimated_monthly_savings_aed": savings_opportunities["estimated_monthly_recurring_savings_aed"],
+            "planned_monthly_savings_aed": savings_plan["planned_monthly_savings_aed"],
             "one_time_recoverable_aed": savings_opportunities["one_time_recoverable_savings_aed"],
             "active_emi_monthly_aed": emi_timeline["total_monthly_emi_aed"],
+            "personalised_summary": personalised_summary,
         }
 
         return {
             "currency": "AED",
+            "timezone": "Asia/Dubai",
             "window_months": window,
             "as_of_date": self.as_of_date.isoformat(),
             "accounting_metadata": {
@@ -2008,10 +2739,11 @@ class SavingsInsightsEngine:
                 ),
                 "repayments_excluded_from_spend": True,
                 "assumptions": [
-                    "Credit card bill payments / autopay credits are excluded from purchasing spend and shown separately.",
-                    "Merchant refunds net against purchasing spend, categories, and merchants; fee/interest waivers net against bank charges.",
-                    "Original purchases paired with EMI conversion credits or matching an active EMI plan principal are excluded from regular spend so EMI repayments are not double-counted.",
-                    "Incomplete months (current ongoing month or partial statement cutoff) are distinguished from complete months; default comparisons use the latest two complete months plus exact same-day MTD pace.",
+                    "Credit card repayments are excluded from purchases and shown separately.",
+                    "Merchant refunds reduce purchases; fee and interest reversals reduce bank charges.",
+                    "Original purchases converted into instalment plans are excluded from regular purchases to prevent double counting.",
+                    "Budget overruns and essential expenses are never automatically counted as recurring savings.",
+                    "Potential savings, planned savings, and measured spending reductions are tracked separately.",
                 ],
             },
             "monthly_summary": monthly_summary,
@@ -2031,6 +2763,8 @@ class SavingsInsightsEngine:
             "possible_duplicates": possible_duplicates,
             "bank_fees_breakdown": bank_fees_breakdown,
             "savings_opportunities": savings_opportunities,
+            "savings_plan": savings_plan,
+            "alerts": alerts,
             "emi_timeline": emi_timeline,
             "savings_target": savings_target,
         }

@@ -45,6 +45,7 @@ Never regress any of these bank-specific rules:
   - Extract **Deal Summary** `EPP` installment rows (`EPP Easy Payment Plan (X/Y) - Booked ... (Exp ...)`).
 - **FAB / Ajman / Emirates Islamic**:
   - Extract bordered summary tables (`extract_summary_from_tables`) before text-line fallback.
+  - Always exclude consecutive same-date, equal-amount opposite-direction (`Cr` + `Dr` or `Dr` + `Cr`) zero-net contra pairs such as Ajman Bank's `SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS <amt> Cr` immediately followed by `MURABAHA FINANCE PAYMENT DUE <amt> Dr` (`filter_offsetting_contra_pairs` / `is_offsetting_contra_pair` in `base.py`, applied at parse time in PDF/CSV/Excel parsers and retroactively in `FinancialAggregationService`, `InsightsEngine`, and `/api/transactions`, while preserving EMI/EPP conversion credits and legitimate card repayments).
 
 ## 3. Categorization & Installments (`backend/app/categorization/engine.py`, `frontend/src/utils/installments.js`)
 - Keep **Installments** regex synced between backend and frontend:
@@ -88,6 +89,16 @@ Never regress any of these bank-specific rules:
   - Secure single-use Forgot/Reset Password flow (`POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, SHA-256 hashed `PasswordResetToken`, Resend/SMTP/dev mailer in `backend/app/mailer.py`).
   - Custom user categories (`AddCategoryModal.jsx` wired into `RulesSettings.jsx`, `Transactions.jsx`, and `ImportStatement.jsx`) and customizable per-user reminder lead days (`User.reminder_days_before`, `PUT /api/auth/preferences`, synced to Navbar bell, Dashboard banner, and `.ics` feed).
 
-## 9. Runtime Notes (Windows)
+## 9. Public Free Tools — Converter, Expense Analyser & UAE Salary Calculator
+- **Free Tools Hub (`/free-tools`)**: `frontend/src/pages/FreeToolsHub.jsx`, central registry in `frontend/src/data/freeTools.js`, shared layout in `frontend/src/components/FreeToolsLayout.jsx`.
+- **PDF Bank Statement to Excel Converter (`/bank-statement-to-excel`)**: `frontend/src/pages/BankStatementConverter.jsx`, `backend/app/services/statement_converter.py`, `backend/app/services/excel_exporter.py`, `backend/app/routers/converter.py`.
+- **Bank Statement Expense Analyser (`/bank-statement-analyser`)**: `frontend/src/pages/BankStatementAnalyser.jsx`, `frontend/src/components/ShareSpendingSummaryModal.jsx`, `backend/app/services/statement_analyser.py`, `backend/app/services/pdf_report_exporter.py`, `backend/app/routers/analyser.py`.
+  - Supports PDF (incl. password-protected), Excel (`.xlsx`), and CSV statements without login, plus zero-reupload cross-tool handoff (`POST /api/tools/analyser/from-converter`) sharing the `httpOnly` `SameSite=Strict` `cw_conv_sid` cookie under `/api/tools`.
+  - Maintains exact decimal-safe parity with `FinancialAggregationService` across Dashboard, Transactions, Analytics, and Savings & Insights; separates Verified Income, Eligible Expenses, Transfers, Net Purchases, Instalments, Interest & Bank Charges, Card Repayments, and Refunds; never reads any customer's private `CategoryRule` rows.
+- **UAE Salary & Savings Calculator (`/uae-salary-savings-calculator`)**: `frontend/src/pages/UaeSalarySavingsCalculator.jsx`, `frontend/src/utils/salaryCalculator.js`, `frontend/src/components/ShareBudgetSummaryModal.jsx`, `backend/app/services/salary_budget_exporter.py`, `backend/app/routers/salary_calculator.py`.
+  - Runs 100% locally in the browser using integer-fils decimal-safe arithmetic (Quick & Detailed synchronized modes, What-If Simulator, Savings Goals, Emergency Fund, UAE Rent Cheque Planner, optional 50/30/20 comparison, live cached AED FX proxy with manual fallback, printable A4 PDF Budget Report, 5-sheet live-formula Excel Budget Planner, privacy-safe PNG Share Summary, and explicit-consent account budget save).
+- **Automated Test Suite**: Keep `frontend/tests/salaryCalculator.test.mjs` (`node --test`) and `backend/tests/test_pdf_statement_converter.py`, `test_expense_analyser_tool.py`, `test_salary_savings_calculator.py` passing (all 83 backend tests via `python -m unittest discover -s backend/tests -v`).
+
+## 10. Runtime Notes (Windows)
 - FastAPI serves the built React app statically from `frontend/dist` at `http://127.0.0.1:8000` (`python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000`, run outside sandbox so the user's browser can reach it).
 - After any frontend edit, run `npm --prefix frontend run build` before testing.

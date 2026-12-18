@@ -39,8 +39,16 @@ from app.auth import reset_rate_limits
 from app.categorization.engine import CategorizationEngine, INSTALLMENT_REGEX, NON_INSTALLMENT_TRANSFER_REGEX
 from app.database import SessionLocal
 from app.main import app, startup_populate_defaults
-from app.parsers.base import parse_flexible_date
+from app.parsers.base import (
+    ParsedTransaction,
+    filter_offsetting_contra_pairs,
+    parse_flexible_date,
+)
+from app.parsers.csv_parser import CSVStatementParser
 from app.parsers.pdf_parser import PDFStatementParser, decode_cid_text, detect_uae_bank
+from app.models import CreditCard, Transaction, User
+from app.services.financial_aggregation import FinancialAggregationService
+from app.services.insights_engine import SavingsInsightsEngine
 from app.routers.analytics import FINANCE_CHARGE_RE
 from app.routers.issues import redact_pii
 
@@ -362,6 +370,140 @@ class TestUAEBankParsersPhase3(unittest.TestCase):
 
         self.assertEqual(len(user_a.get("/api/issues/parsing").json()), 1)
         self.assertEqual(len(user_b.get("/api/issues/parsing").json()), 0)
+
+    def test_06_ajman_offsetting_credit_debit_contra_pair_excluded(self):
+        """
+        Ajman Bank statements post zero-net consecutive contra pairs:
+          10/11/2026 | SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS | 428.05 Cr
+          10/11/2026 | MURABAHA FINANCE PAYMENT DUE             | 428.05 Dr
+        Must be excluded at parse time (PDF & CSV) AND retroactively excluded in
+        FinancialAggregationService & InsightsEngine for already-imported rows,
+        without falsely excluding standalone charges, EPP conversion credits,
+        or legitimate card repayments.
+        """
+        # 1) PDF parser exclusion (exact Ajman Bank pattern)
+        ajman_pdf = build_synthetic_pdf([
+            [
+                "AJMAN BANK Credit Card Statement",
+                "Payment Due Date 02/12/2026",
+                "Total Payment Due AED 1,922.50",
+                "08/11/2026 CARREFOUR HYPERMARKET DUBAI AE 185.00",
+                "10/11/2026 10/11/2026 00S0-000000200075549050 SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS 428.05 Cr",
+                "10/11/2026 10/11/2026 00S0-000000200075549050 MURABAHA FINANCE PAYMENT DUE 428.05 Dr",
+                "15/11/2026 ENOC STATION 1022 DUBAI AE 120.00",
+            ]
+        ])
+        txs, meta = PDFStatementParser(card_id=10).parse(ajman_pdf)
+        self.assertEqual(meta.get("offsetting_pairs_excluded"), 1)
+        descs = [t.cleaned_description.upper() for t in txs]
+        self.assertEqual(len(txs), 2)
+        self.assertFalse(any("SPECIAL DEPOSIT ACCOUNT" in d for d in descs))
+        self.assertFalse(any("MURABAHA FINANCE PAYMENT DUE" in d for d in descs))
+
+        # 2) CSV parser exclusion (also test reverse order Dr then Cr)
+        csv_bytes = (
+            "Date,Description,Amount,Type\n"
+            "10/11/2026,MURABAHA FINANCE PAYMENT DUE,428.05,debit\n"
+            "10/11/2026,SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS,428.05,credit\n"
+            "11/11/2026,LULU HYPERMARKET,95.50,debit\n"
+        ).encode("utf-8")
+        csv_txs, csv_meta = CSVStatementParser(card_id=10).parse(csv_bytes)
+        self.assertEqual(csv_meta.get("offsetting_pairs_excluded"), 1)
+        self.assertEqual(len(csv_txs), 1)
+        self.assertIn("LULU", csv_txs[0].cleaned_description.upper())
+
+        # 3) Safety guards in filter_offsetting_contra_pairs
+        def _pt(d: date, desc: str, amt: float, tx_type: str) -> ParsedTransaction:
+            return ParsedTransaction(
+                raw_date=d.strftime("%d/%m/%Y"),
+                parsed_date=d,
+                raw_description=desc,
+                cleaned_description=desc,
+                amount=amt,
+                transaction_type=tx_type,
+                hash_fingerprint=f"test_{d.isoformat()}_{amt}_{tx_type}_{desc[:12]}",
+            )
+
+        guard_rows = [
+            # Standalone Murabaha charge with no matching credit -> MUST BE KEPT
+            _pt(date(2026, 11, 10), "MURABAHA FINANCE PAYMENT DUE", 428.05, "debit"),
+            # Same-day EPP conversion credit -> MUST BE KEPT for EMI double-counting logic
+            _pt(date(2026, 11, 12), "SHARAF DG ELECTRONICS", 1200.00, "debit"),
+            _pt(date(2026, 11, 12), "EPP CONVERSION CREDIT SHARAF DG", 1200.00, "credit"),
+            # Legitimate card repayment happening to equal same-day purchase -> MUST BE KEPT
+            _pt(date(2026, 11, 14), "CARREFOUR DUBAI", 500.00, "debit"),
+            _pt(date(2026, 11, 14), "PAYMENT RECEIVED THANK YOU", 500.00, "credit"),
+            # Different dates -> MUST BE KEPT
+            _pt(date(2026, 11, 15), "SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS", 200.00, "credit"),
+            _pt(date(2026, 11, 16), "MURABAHA FINANCE PAYMENT DUE", 200.00, "debit"),
+            # Different amounts -> MUST BE KEPT
+            _pt(date(2026, 11, 17), "SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS", 200.00, "credit"),
+            _pt(date(2026, 11, 17), "MURABAHA FINANCE PAYMENT DUE", 200.50, "debit"),
+        ]
+        kept, excluded_pairs = filter_offsetting_contra_pairs(guard_rows)
+        self.assertEqual(excluded_pairs, 0)
+        self.assertEqual(len(kept), len(guard_rows))
+
+        # 4) Retroactive exclusion for already-imported DB rows across Aggregation & Insights
+        db = SessionLocal()
+        try:
+            u = User(email="ajman_contra_test@example.com", password_hash="x", full_name="Ajman User")
+            db.add(u)
+            db.flush()
+            card = CreditCard(user_id=u.id, name="Ajman Ultra Cash", bank="Ajman Bank", last4="7192", credit_limit=15000.0)
+            db.add(card)
+            db.flush()
+
+            db.add_all([
+                Transaction(
+                    user_id=u.id,
+                    card_id=card.id,
+                    date=date(2026, 11, 8),
+                    description="CARREFOUR HYPERMARKET DUBAI AE",
+                    original_description="CARREFOUR HYPERMARKET DUBAI AE",
+                    amount=185.00,
+                    transaction_type="debit",
+                    hash_fingerprint="ajman_contra_test_1",
+                ),
+                Transaction(
+                    user_id=u.id,
+                    card_id=card.id,
+                    date=date(2026, 11, 10),
+                    description="SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS",
+                    original_description="SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS",
+                    amount=428.05,
+                    transaction_type="credit",
+                    hash_fingerprint="ajman_contra_test_2",
+                ),
+                Transaction(
+                    user_id=u.id,
+                    card_id=card.id,
+                    date=date(2026, 11, 10),
+                    description="MURABAHA FINANCE PAYMENT DUE",
+                    original_description="MURABAHA FINANCE PAYMENT DUE",
+                    amount=428.05,
+                    transaction_type="debit",
+                    hash_fingerprint="ajman_contra_test_3",
+                ),
+            ])
+            db.commit()
+
+            svc = FinancialAggregationService(db=db, user_id=u.id, card_id=card.id)
+            self.assertEqual(svc.offsetting_contra_excluded_count, 2)
+            active = svc.active_entries()
+            self.assertEqual(len(active), 1)
+            self.assertEqual(active[0].tx.amount, 185.00)
+
+            summary = svc.aggregate_window()
+            self.assertEqual(summary["consumer_purchasing_spend"], 185.00)
+            self.assertEqual(summary["total_finance_and_fees"], 0.0)
+            self.assertEqual(summary["total_credits"], 0.0)
+
+            engine = SavingsInsightsEngine(db=db, user_id=u.id, card_id=card.id)
+            self.assertEqual(len(engine.all_txs), 1)
+            self.assertEqual(float(engine.all_txs[0].amount), 185.00)
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":

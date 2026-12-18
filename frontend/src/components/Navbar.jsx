@@ -9,8 +9,11 @@ import {
   CalendarPlus,
   AlertTriangle,
   Menu,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { downloadPaymentReminderICS } from '../utils/reminders';
+import { formatAed } from '../utils/dateRange';
 
 export default function Navbar({
   cards = [],
@@ -26,6 +29,8 @@ export default function Navbar({
   onMarkReminderPaid,
   notificationPermission = 'default',
   onRequestNotificationPermission,
+  hideAmounts = false,
+  onToggleHideAmounts,
 }) {
   const [isBellOpen, setIsBellOpen] = useState(false);
   const [customDaysInput, setCustomDaysInput] = useState(String(reminderDays));
@@ -61,14 +66,15 @@ export default function Navbar({
 
   const pageTitles = {
     dashboard: 'Financial Overview',
-    cards: 'Credit Cards Portfolio',
+    cards: 'My Cards',
     import: 'Import Statements',
-    transactions: 'Transactions Ledger',
-    finance: 'Finance, Charges & Balances',
+    transactions: 'Transactions',
+    finance: 'Balances & Bank Charges',
     insights: 'Savings & Insights',
     cashback: 'Cashback Optimiser',
-    analytics: 'Spending Analytics',
-    rules: 'Categorization & Budgets',
+    analytics: 'Analytics & Trends',
+    rules: 'Budgets & Reminders',
+    admin_rewards: 'Reward Rules Admin',
   };
 
   const urgentCount = reminders.length;
@@ -108,6 +114,24 @@ export default function Navbar({
           </select>
           <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
         </div>
+
+        {/* Financial Privacy Toggle (Hide / Show AED amounts) */}
+        {onToggleHideAmounts && (
+          <button
+            type="button"
+            onClick={onToggleHideAmounts}
+            aria-label={hideAmounts ? 'Show financial amounts' : 'Hide financial amounts'}
+            title={hideAmounts ? 'Show AED amounts' : 'Hide AED amounts (Privacy Mode)'}
+            className={`inline-flex items-center justify-center gap-1.5 min-w-[40px] min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold transition ${
+              hideAmounts
+                ? 'bg-indigo-500/20 border-indigo-400/40 text-indigo-300'
+                : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white hover:bg-slate-700'
+            }`}
+          >
+            {hideAmounts ? <EyeOff className="w-4 h-4 shrink-0" /> : <Eye className="w-4 h-4 shrink-0" />}
+            <span className="hidden xl:inline">{hideAmounts ? 'Hidden' : 'Privacy'}</span>
+          </button>
+        )}
 
         {/* 7-Day Payment Reminders Bell */}
         <div className="relative" ref={bellRef}>
@@ -259,7 +283,7 @@ export default function Navbar({
                               Total Due
                             </span>
                             <span className="text-xs font-mono font-black text-white">
-                              AED {r.amountDue.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                              {formatAed(r.amountDue, hideAmounts)}
                             </span>
                           </div>
                         </div>
@@ -314,21 +338,21 @@ export default function Navbar({
           )}
         </div>
 
-        {/* Quick Action: Import Statement */}
+        {/* Quick Action: Import Statement (hidden on mobile where Bottom Nav has Import) */}
         <button
           onClick={onOpenImport}
           aria-label="Import Statement"
-          className="flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-500/20 transition active:scale-95 whitespace-nowrap"
+          className="hidden sm:flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-500/20 transition active:scale-95 whitespace-nowrap"
         >
           <UploadCloud className="w-4 h-4 shrink-0" />
-          <span className="hidden sm:inline">Import Statement</span>
+          <span>Import Statement</span>
         </button>
 
         {/* Quick Action: Add Card */}
         <button
           onClick={onOpenAddCard}
           aria-label="Add Card"
-          className="flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition active:scale-95 whitespace-nowrap"
+          className="flex items-center justify-center gap-1.5 min-w-[40px] min-h-[40px] px-2.5 sm:px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition active:scale-95 whitespace-nowrap"
         >
           <Plus className="w-4 h-4 text-blue-400 shrink-0" />
           <span className="hidden sm:inline">Add Card</span>

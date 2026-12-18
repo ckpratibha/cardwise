@@ -1,5 +1,9 @@
 User-agent: *
 Allow: /
+Allow: /free-tools
+Allow: /uae-salary-savings-calculator
+Allow: /bank-statement-to-excel
+Allow: /bank-statement-analyser
 Allow: /demo
 Disallow: /api/
 

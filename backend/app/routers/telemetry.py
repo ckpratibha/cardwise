@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ..auth import get_current_user
+from ..auth import get_current_user, require_admin
 from ..database import get_db
 from ..models import ConversionEvent, User
 
@@ -40,6 +40,30 @@ AllowedEventName = Literal[
     "first_statement_import",
     "pricing_viewed",
     "pro_upgrade_completed",
+    "converter_page_visited",
+    "converter_started",
+    "converter_succeeded",
+    "converter_failed",
+    "converter_excel_downloaded",
+    "converter_csv_downloaded",
+    "converter_sample_used",
+    "converter_signup_clicked",
+    "analyser_page_visited",
+    "analyser_started",
+    "analyser_succeeded",
+    "analyser_failed",
+    "analyser_sample_used",
+    "analyser_from_converter",
+    "analyser_pdf_downloaded",
+    "analyser_excel_downloaded",
+    "analyser_share_downloaded",
+    "analyser_signup_clicked",
+    "salary_calc_page_visited",
+    "salary_calc_sample_used",
+    "salary_calc_pdf_downloaded",
+    "salary_calc_excel_downloaded",
+    "salary_calc_share_downloaded",
+    "salary_calc_signup_clicked",
 ]
 
 AllowedSource = Literal[
@@ -57,6 +81,14 @@ AllowedSource = Literal[
     "server_register",
     "server_import",
     "server_billing",
+    "converter_tool",
+    "converter_post_download",
+    "analyser_tool",
+    "analyser_post_report",
+    "salary_calculator",
+    "free_tools_hub",
+    "import_page_link",
+    "free_tools_nav",
 ]
 
 AllowedPlanInterval = Literal["free", "monthly", "yearly"]
@@ -69,6 +101,30 @@ ALLOWED_EVENT_NAMES = {
     "first_statement_import",
     "pricing_viewed",
     "pro_upgrade_completed",
+    "converter_page_visited",
+    "converter_started",
+    "converter_succeeded",
+    "converter_failed",
+    "converter_excel_downloaded",
+    "converter_csv_downloaded",
+    "converter_sample_used",
+    "converter_signup_clicked",
+    "analyser_page_visited",
+    "analyser_started",
+    "analyser_succeeded",
+    "analyser_failed",
+    "analyser_sample_used",
+    "analyser_from_converter",
+    "analyser_pdf_downloaded",
+    "analyser_excel_downloaded",
+    "analyser_share_downloaded",
+    "analyser_signup_clicked",
+    "salary_calc_page_visited",
+    "salary_calc_sample_used",
+    "salary_calc_pdf_downloaded",
+    "salary_calc_excel_downloaded",
+    "salary_calc_share_downloaded",
+    "salary_calc_signup_clicked",
 }
 
 ALLOWED_SOURCES = {
@@ -86,6 +142,14 @@ ALLOWED_SOURCES = {
     "server_register",
     "server_import",
     "server_billing",
+    "converter_tool",
+    "converter_post_download",
+    "analyser_tool",
+    "analyser_post_report",
+    "salary_calculator",
+    "free_tools_hub",
+    "import_page_link",
+    "free_tools_nav",
 }
 
 ALLOWED_INTERVALS = {"free", "monthly", "yearly"}
@@ -212,4 +276,39 @@ def get_conversion_summary(
     return {
         "window_days": clamped_days,
         "events": counts,
+    }
+
+
+@router.get("/admin/summary")
+def get_admin_converter_and_funnel_summary(
+    days: int = 30,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Admin-only aggregated statistics across the full product & Free Tools funnel (zero PII)."""
+    clamped_days = max(1, min(365, int(days or 30)))
+    since = datetime.utcnow() - timedelta(days=clamped_days)
+
+    rows = (
+        db.query(ConversionEvent.event_name, func.count(ConversionEvent.id))
+        .filter(ConversionEvent.created_at >= since)
+        .group_by(ConversionEvent.event_name)
+        .all()
+    )
+    by_source_rows = (
+        db.query(ConversionEvent.source, func.count(ConversionEvent.id))
+        .filter(ConversionEvent.created_at >= since)
+        .group_by(ConversionEvent.source)
+        .all()
+    )
+    counts = {name: 0 for name in sorted(ALLOWED_EVENT_NAMES)}
+    for name, count in rows:
+        counts[name] = int(count)
+
+    converter_keys = [k for k in sorted(ALLOWED_EVENT_NAMES) if k.startswith("converter_")]
+    return {
+        "window_days": clamped_days,
+        "events": counts,
+        "converter_funnel": {k: counts[k] for k in converter_keys},
+        "by_source": {src or "web": int(cnt) for src, cnt in by_source_rows},
     }

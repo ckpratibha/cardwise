@@ -3,7 +3,7 @@ import io
 import re
 from typing import List, Dict, Any, Tuple, Optional
 from datetime import date
-from .base import ParsedTransaction, parse_flexible_date, parse_currency_amount, compute_transaction_fingerprint
+from .base import ParsedTransaction, parse_flexible_date, parse_currency_amount, compute_transaction_fingerprint, filter_offsetting_contra_pairs
 
 class CSVStatementParser:
     def __init__(self, card_id: int):
@@ -281,12 +281,15 @@ class CSVStatementParser:
                 original_row={detected_headers[i]: row[i] for i in range(min(len(detected_headers), len(row)))}
             ))
 
+        results, offsetting_pairs_excluded = filter_offsetting_contra_pairs(results)
+
         meta = {
             "format": "csv",
             "header_index": header_index,
             "headers": detected_headers,
             "column_mapping": col_map,
             "total_rows_parsed": len(results),
+            "offsetting_pairs_excluded": offsetting_pairs_excluded,
         }
 
         return results, meta

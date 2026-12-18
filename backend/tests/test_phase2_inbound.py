@@ -168,7 +168,9 @@ class TestPhase2InboundAndCalendar(unittest.TestCase):
         self.assertIn("text/calendar", res_ics.headers.get("content-type", ""))
         ics_txt = res_ics.text
         self.assertIn("BEGIN:VCALENDAR", ics_txt)
-        self.assertIn("SUMMARY:ADCB Touchpoints Payment - AED 3\\,585.01", ics_txt)
+        self.assertIn("SUMMARY:CardWise Payment Reminder - ADCB Touchpoints (ending 5322)", ics_txt)
+        self.assertNotIn("3,585.01", ics_txt)
+        self.assertNotIn("AED", ics_txt)
         self.assertIn("DTSTART;VALUE=DATE:20261207", ics_txt)  # 7 days before 2026-12-14
 
         # 5. Rotate forwarding address invalidates old forwarding address AND old calendar URL immediately

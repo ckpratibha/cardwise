@@ -101,11 +101,15 @@ export const api = {
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Could not reset password'));
     return res.json();
   },
-  updatePreferences: async ({ reminder_days_before }) => {
+  updatePreferences: async (prefsOrDays) => {
+    const payload =
+      typeof prefsOrDays === 'object' && prefsOrDays !== null
+        ? prefsOrDays
+        : { reminder_days_before: Number(prefsOrDays) };
     const res = await apiFetch('/auth/preferences', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reminder_days_before: Number(reminder_days_before) }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to save preferences'));
     return res.json();
@@ -134,6 +138,28 @@ export const api = {
   rotateForwardingAddress: async () => {
     const res = await apiFetch('/inbound/rotate-address', { method: 'POST' });
     if (!res.ok) throw new Error('Failed to rotate forwarding address');
+    return res.json();
+  },
+  startForwardingVerification: async () => {
+    const res = await apiFetch('/inbound/verification/start', { method: 'POST' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Could not start verification setup'));
+    return res.json();
+  },
+  confirmForwardingVerification: async () => {
+    const res = await apiFetch('/inbound/verification/confirm', { method: 'POST' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Verification email not received yet'));
+    return res.json();
+  },
+  getVcardDownloadUrl: () => `${API_BASE}/inbound/vcard`,
+  getSingleCardIcsUrl: (cardId) => `${API_BASE}/calendar/card/${cardId}.ics`,
+  getRemindersStatus: async () => {
+    const res = await apiFetch('/reminders/status');
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load reminder settings'));
+    return res.json();
+  },
+  dispatchDueEmailReminders: async () => {
+    const res = await apiFetch('/reminders/send-due', { method: 'POST' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to check due email reminders'));
     return res.json();
   },
   testInboundForward: async (file, { emailSender, emailSubject, cardId } = {}) => {
@@ -264,6 +290,61 @@ export const api = {
     if (!res.ok) throw new Error('Failed to delete card');
     return res.json();
   },
+  clearCardSavedPassword: async (id) => {
+    const res = await apiFetch(`/cards/${id}/saved-password`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to remove saved password'));
+    return res.json();
+  },
+  confirmCardPayment: async (cardId, payload) => {
+    const res = await apiFetch(`/cards/${cardId}/payment-confirmations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to save payment confirmation'));
+    return res.json();
+  },
+  undoCardPaymentConfirmation: async (cardId, dueDate) => {
+    const res = await apiFetch(`/cards/${cardId}/payment-confirmations/${encodeURIComponent(dueDate)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to undo payment confirmation'));
+    return res.json();
+  },
+  getCardsPortfolio: async (coverageMonths = 6) => {
+    const res = await apiFetch(`/cards/portfolio?coverage_months=${coverageMonths}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load My Cards portfolio'));
+    return res.json();
+  },
+  getCardDetails: async (cardId) => {
+    const res = await apiFetch(`/cards/${cardId}/details`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load card details'));
+    return res.json();
+  },
+  updateCardStatus: async (cardId, cardStatus) => {
+    const res = await apiFetch(`/cards/${cardId}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ card_status: cardStatus }),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to update card status'));
+    return res.json();
+  },
+  simulateCardRepayment: async (cardId, paymentAmountAed) => {
+    const res = await apiFetch(`/cards/${cardId}/simulate-repayment`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payment_amount_aed: Number(paymentAmountAed || 0) }),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to simulate repayment'));
+    return res.json();
+  },
+  getCardPurchaseTiming: async (cardId, purchaseDate = null) => {
+    const qs = purchaseDate ? `?purchase_date=${encodeURIComponent(purchaseDate)}` : '';
+    const res = await apiFetch(`/cards/${cardId}/purchase-timing${qs}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to estimate purchase timing'));
+    return res.json();
+  },
 
   // --- CATEGORIES ---
   getCategories: async () => {
@@ -289,8 +370,9 @@ export const api = {
     if (!res.ok) throw new Error('Failed to update category');
     return res.json();
   },
-  deleteCategory: async (id) => {
-    const res = await apiFetch(`/categories/${id}`, { method: 'DELETE' });
+  deleteCategory: async (id, reassignToCategoryId = null) => {
+    const qs = reassignToCategoryId ? `?reassign_to_category_id=${reassignToCategoryId}` : '';
+    const res = await apiFetch(`/categories/${id}${qs}`, { method: 'DELETE' });
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to delete category'));
     return res.json();
   },
@@ -326,9 +408,11 @@ export const api = {
   },
 
   // --- STATEMENTS ---
-  previewStatement: async (cardId, file, password = null, savePassword = true) => {
+  previewStatement: async (cardId, file, password = null, savePassword = false) => {
     const formData = new FormData();
-    formData.append('card_id', cardId);
+    if (cardId !== null && cardId !== undefined && cardId !== '') {
+      formData.append('card_id', cardId);
+    }
     formData.append('file', file);
     if (password) {
       formData.append('password', password);
@@ -383,7 +467,7 @@ export const api = {
     if (!res.ok) throw new Error('Failed to fetch pending statements');
     return res.json();
   },
-  previewPendingStatement: async (pendingId, cardId = null, password = null, savePassword = true) => {
+  previewPendingStatement: async (pendingId, cardId = null, password = null, savePassword = false) => {
     const formData = new FormData();
     if (cardId) formData.append('card_id', cardId);
     if (password) {
@@ -417,8 +501,69 @@ export const api = {
     if (!res.ok) throw new Error('Failed to dismiss pending statement');
     return res.json();
   },
+  cleanupPendingStatements: async (maxAgeDays = 7) => {
+    const res = await apiFetch(`/statements/pending/cleanup?max_age_days=${maxAgeDays}`, {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error('Failed to clean up abandoned pending statements');
+    return res.json();
+  },
 
   // --- TRANSACTIONS ---
+  getTransactionsLedger: async (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, val]) => {
+      if (val !== null && val !== undefined && val !== '' && val !== false) {
+        query.append(key, String(val));
+      }
+    });
+    const res = await apiFetch(`/transactions/ledger?${query.toString()}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load transactions'));
+    return res.json();
+  },
+  getTransactionDetail: async (txId) => {
+    const res = await apiFetch(`/transactions/${txId}/detail`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load transaction details'));
+    return res.json();
+  },
+  getMerchantHistory: async (merchantPattern) => {
+    const res = await apiFetch(`/transactions/merchant-history?merchant_pattern=${encodeURIComponent(merchantPattern)}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load merchant history'));
+    return res.json();
+  },
+  previewRecategorize: async (payload) => {
+    const res = await apiFetch('/transactions/recategorize/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to preview recategorisation'));
+    return res.json();
+  },
+  undoTransactionChange: async (txId) => {
+    const res = await apiFetch(`/transactions/${txId}/undo`, { method: 'POST' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Could not undo last change'));
+    return res.json();
+  },
+  undoAuditBatch: async (batchId) => {
+    const res = await apiFetch(`/transactions/audit/undo-batch/${encodeURIComponent(batchId)}`, { method: 'POST' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Could not undo batch update'));
+    return res.json();
+  },
+  saveTransactionSplits: async (txId, splits) => {
+    const res = await apiFetch(`/transactions/${txId}/splits`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ splits }),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Could not save split amounts'));
+    return res.json();
+  },
+  removeTransactionSplits: async (txId) => {
+    const res = await apiFetch(`/transactions/${txId}/splits`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Could not remove split'));
+    return res.json();
+  },
   getTransactions: async (params = {}) => {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([key, val]) => {
@@ -474,11 +619,152 @@ export const api = {
     const query = new URLSearchParams(params).toString();
     return `${API_BASE}/transactions/export/csv${query ? '?' + query : ''}`;
   },
+  getCategorizationReview: async (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') query.append(k, v);
+    });
+    const qs = query.toString();
+    const res = await apiFetch(`/transactions/categorization-review${qs ? '?' + qs : ''}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load categorisation review'));
+    return res.json();
+  },
+  applyCategorizationReview: async (payload) => {
+    const res = await apiFetch('/transactions/categorization-review/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to apply category'));
+    return res.json();
+  },
+
+  // --- BUDGETS & REMINDERS (/api/budgets/*) ---
+  getBudgetsWorkspace: async (params = {}, signal = null) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') query.append(k, String(v));
+    });
+    const qs = query.toString();
+    const res = await apiFetch(`/budgets/workspace${qs ? '?' + qs : ''}`, signal ? { signal } : {});
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load monthly budgets'));
+    return res.json();
+  },
+  saveCategoryBudget: async (categoryId, payload) => {
+    const res = await apiFetch(`/budgets/category/${categoryId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to save category budget'));
+    return res.json();
+  },
+  saveOverallBudgetTarget: async (payload) => {
+    const res = await apiFetch('/budgets/overall-target', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to save overall monthly target'));
+    return res.json();
+  },
+  copyLastMonthBudgets: async (monthKey) => {
+    const res = await apiFetch('/budgets/copy-last-month', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ month_key: monthKey }),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to copy last month budgets'));
+    return res.json();
+  },
+  updateBudgetPreferences: async (payload) => {
+    const res = await apiFetch('/budgets/preferences', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to update budget preferences'));
+    return res.json();
+  },
+  getSuggestedBudgets: async (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') query.append(k, String(v));
+    });
+    const qs = query.toString();
+    const res = await apiFetch(`/budgets/suggest${qs ? '?' + qs : ''}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to compute budget recommendations'));
+    return res.json();
+  },
+  applySuggestedBudgets: async (payload) => {
+    const res = await apiFetch('/budgets/apply-suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to apply suggested budgets'));
+    return res.json();
+  },
+  getRememberedMerchants: async () => {
+    const res = await apiFetch('/budgets/remembered-merchants');
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load remembered merchants'));
+    return res.json();
+  },
+  mergeRememberedMerchants: async (payload) => {
+    const res = await apiFetch('/budgets/remembered-merchants/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to group merchant rules'));
+    return res.json();
+  },
+  getAnnualPlans: async () => {
+    const res = await apiFetch('/budgets/annual-plans');
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load annual expense plans'));
+    return res.json();
+  },
+  createAnnualPlan: async (payload) => {
+    const res = await apiFetch('/budgets/annual-plans', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to create annual expense plan'));
+    return res.json();
+  },
+  updateAnnualPlan: async (planId, payload) => {
+    const res = await apiFetch(`/budgets/annual-plans/${planId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to update annual expense plan'));
+    return res.json();
+  },
+  deleteAnnualPlan: async (planId) => {
+    const res = await apiFetch(`/budgets/annual-plans/${planId}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to delete annual expense plan'));
+    return res.json();
+  },
 
   // --- ANALYTICS ---
-  getSummary: async (cardId = null) => {
-    const path = cardId ? `/analytics/summary?card_id=${cardId}` : '/analytics/summary';
-    const res = await apiFetch(path);
+  getMetricDefinitions: async () => {
+    const res = await apiFetch('/analytics/definitions');
+    if (!res.ok) throw new Error('Failed to fetch metric definitions');
+    return res.json();
+  },
+  getSummary: async (cardIdOrParams = null) => {
+    const query = new URLSearchParams();
+    if (cardIdOrParams && typeof cardIdOrParams === 'object') {
+      Object.entries(cardIdOrParams).forEach(([k, v]) => {
+        if (v !== null && v !== undefined && v !== '') query.append(k, v);
+      });
+    } else if (cardIdOrParams) {
+      query.append('card_id', cardIdOrParams);
+    }
+    const qs = query.toString();
+    const res = await apiFetch(`/analytics/summary${qs ? '?' + qs : ''}`);
     if (!res.ok) throw new Error('Failed to fetch summary');
     return res.json();
   },
@@ -498,19 +784,133 @@ export const api = {
     if (!res.ok) throw new Error('Failed to fetch date bounds');
     return res.json();
   },
-  getMonthlyTrends: async (cardId = null, months = null, startDate = null, endDate = null) => {
+  getMonthlyTrends: async (cardId = null, months = null, startDate = null, endDate = null, preset = null, trendMode = null) => {
     const query = new URLSearchParams();
     if (cardId) query.append('card_id', cardId);
     if (months) query.append('months', months);
+    if (preset) query.append('preset', preset);
     if (startDate) query.append('start_date', startDate);
     if (endDate) query.append('end_date', endDate);
+    if (trendMode) query.append('trend_mode', trendMode);
     const qs = query.toString();
     const res = await apiFetch(`/analytics/monthly-trends${qs ? '?' + qs : ''}`);
     if (!res.ok) throw new Error('Failed to fetch monthly trends');
     return res.json();
   },
-  getCardsComparison: async (startDate = null, endDate = null) => {
+  getPaymentObligations: async (cardId = null) => {
+    const qs = cardId ? `?card_id=${cardId}` : '';
+    const res = await apiFetch(`/analytics/payment-obligations${qs}`);
+    if (!res.ok) throw new Error('Failed to fetch payment obligations');
+    return res.json();
+  },
+  getAnalyticsWorkspace: async (params = {}, signal = null) => {
     const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') query.append(k, String(v));
+    });
+    const qs = query.toString();
+    const res = await apiFetch(`/analytics/workspace${qs ? '?' + qs : ''}`, signal ? { signal } : {});
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load analytics'));
+    return res.json();
+  },
+  getAnalyticsCategoryDetail: async (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') query.append(k, String(v));
+    });
+    const qs = query.toString();
+    const res = await apiFetch(`/analytics/category-detail${qs ? '?' + qs : ''}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load category details'));
+    return res.json();
+  },
+  compareAnalyticsPeriods: async (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') query.append(k, String(v));
+    });
+    const qs = query.toString();
+    const res = await apiFetch(`/analytics/compare?${qs}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to compare periods'));
+    return res.json();
+  },
+  getAnalyticsCalendarHeatmap: async (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') query.append(k, String(v));
+    });
+    const qs = query.toString();
+    const res = await apiFetch(`/analytics/calendar-heatmap${qs ? '?' + qs : ''}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load spending calendar'));
+    return res.json();
+  },
+  analyticsReportCsvUrl: (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') query.append(k, String(v));
+    });
+    const qs = query.toString();
+    return `${API_BASE}/analytics/report/csv${qs ? '?' + qs : ''}`;
+  },
+  analyticsReportPdfUrl: (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') query.append(k, String(v));
+    });
+    const qs = query.toString();
+    return `${API_BASE}/analytics/report/pdf${qs ? '?' + qs : ''}`;
+  },
+
+  // --- BALANCES & BANK CHARGES (/api/finance/*) ---
+  getBalancesAndCharges: async (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') query.append(k, v);
+    });
+    const qs = query.toString();
+    const res = await apiFetch(`/finance/overview${qs ? '?' + qs : ''}`);
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to load Balances & Bank Charges'));
+    return res.json();
+  },
+  updateFeeReversal: async (txId, payload) => {
+    const res = await apiFetch(`/finance/reversals/${txId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to update fee reversal status'));
+    return res.json();
+  },
+  saveCardFinancingTerms: async (cardId, payload) => {
+    const res = await apiFetch(`/finance/cards/${cardId}/terms`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to save card financing terms'));
+    return res.json();
+  },
+  simulateDebtPlan: async (payload, cardId = null) => {
+    const qs = cardId ? `?card_id=${cardId}` : '';
+    const res = await apiFetch(`/finance/debt-plan/simulate${qs}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to simulate repayment plan'));
+    return res.json();
+  },
+  reportChargeClassification: async (txId, payload) => {
+    const res = await apiFetch(`/finance/transactions/${txId}/report-classification`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to report classification issue'));
+    return res.json();
+  },
+  getCardsComparison: async (startDate = null, endDate = null, preset = null) => {
+    const query = new URLSearchParams();
+    if (preset) query.append('preset', preset);
     if (startDate) query.append('start_date', startDate);
     if (endDate) query.append('end_date', endDate);
     const qs = query.toString();
@@ -518,10 +918,11 @@ export const api = {
     if (!res.ok) throw new Error('Failed to fetch cards comparison');
     return res.json();
   },
-  getTopMerchants: async (cardId = null, limit = 10, startDate = null, endDate = null) => {
+  getTopMerchants: async (cardId = null, limit = 10, startDate = null, endDate = null, preset = null) => {
     const query = new URLSearchParams();
     if (cardId) query.append('card_id', cardId);
     if (limit) query.append('limit', limit);
+    if (preset) query.append('preset', preset);
     if (startDate) query.append('start_date', startDate);
     if (endDate) query.append('end_date', endDate);
     const qs = query.toString();
@@ -571,6 +972,50 @@ export const api = {
     if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to remove savings target'));
     return res.json();
   },
+  classifyInsightTransaction: async (txId, payload) => {
+    const res = await apiFetch(`/insights/transactions/${txId}/classification`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to classify transaction'));
+    return res.json();
+  },
+  resetTransactionClassification: async (txId) => {
+    const res = await apiFetch(`/insights/transactions/${txId}/classification`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to reset classification'));
+    return res.json();
+  },
+  dismissInsightAlert: async (payload) => {
+    const res = await apiFetch('/insights/alerts/dismiss', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to dismiss alert'));
+    return res.json();
+  },
+  restoreInsightAlert: async (alertKey) => {
+    const res = await apiFetch(`/insights/alerts/dismiss/${encodeURIComponent(alertKey)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to restore alert'));
+    return res.json();
+  },
+  saveSavingsPlan: async (payload) => {
+    const res = await apiFetch('/insights/savings-plan', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to save savings plan'));
+    return res.json();
+  },
+  deleteSavingsPlan: async () => {
+    const res = await apiFetch('/insights/savings-plan', { method: 'DELETE' });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to delete savings plan'));
+    return res.json();
+  },
 
   // --- PREMIUM: CASHBACK OPTIMISER & ADMIN RULES ---
   getCashbackCatalog: async () => {
@@ -606,6 +1051,20 @@ export const api = {
     });
     if (!res.ok) {
       const detail = await parseErrorDetail(res, 'Failed to calculate recommendation');
+      const err = new Error(detail);
+      err.status = res.status;
+      throw err;
+    }
+    return res.json();
+  },
+  recommendCardForCreditDays: async (payload = {}) => {
+    const res = await apiFetch('/cashback/recommend-credit-days', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const detail = await parseErrorDetail(res, 'Failed to calculate credit days');
       const err = new Error(detail);
       err.status = res.status;
       throw err;

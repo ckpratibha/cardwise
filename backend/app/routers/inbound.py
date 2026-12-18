@@ -35,9 +35,14 @@ from ..config import (
     MAX_INBOUND_ATTACHMENT_BYTES,
 )
 from ..database import get_db
-from ..mailer import send_forwarding_verification_email
-from ..models import CreditCard, PendingStatement, User
+from ..mailer import (
+    is_email_delivery_configured,
+    send_forwarding_verification_email,
+    send_payment_reminder_email,
+)
+from ..models import CreditCard, PaymentReminderLog, PendingStatement, User
 from ..routers.cards import compute_next_due_date
+from ..services.financial_aggregation import FinancialAggregationService, uae_today
 from ..routers.statements import (
     PENDING_DIR,
     auto_match_card,
@@ -361,11 +366,12 @@ async def _parse_inbound_request(
 
 
 def _maybe_relay_forwarding_verification(
-    user: User, sender: str, subject: str, text_body: str
+    db: Session, user: User, sender: str, subject: str, text_body: str
 ) -> Optional[Dict[str, Any]]:
     """
-    Detect Gmail / Outlook auto-forwarding verification emails (sent with no PDF attachments)
-    and automatically relay the confirmation code & link to the user's CardWise email.
+    Detect Gmail / Outlook auto-forwarding verification emails (sent with no PDF attachments),
+    store verification details strictly for `user.id`, and relay the confirmation link/code
+    to the user's registered CardWise email. Never approves forwarding automatically.
     """
     sender_low = (sender or "").lower()
     subj_low = (subject or "").lower()
@@ -385,6 +391,13 @@ def _maybe_relay_forwarding_verification(
     confirm_code = code_match.group(1) if code_match else ""
     excerpt = body_str.strip()[:600]
 
+    # Persist verification state strictly scoped to this user (never visible to other accounts)
+    user.forwarding_verification_status = "verification_received"
+    user.forwarding_verification_code = confirm_code or None
+    user.forwarding_verification_url = verify_url or None
+    user.forwarding_verification_received_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+
     delivered, provider = send_forwarding_verification_email(
         to_email=user.email,
         full_name=user.full_name or "",
@@ -399,6 +412,7 @@ def _maybe_relay_forwarding_verification(
         "provider": provider,
         "has_verification_url": bool(verify_url),
         "has_confirmation_code": bool(confirm_code),
+        "verification_status": "verification_received",
     }
 
 
@@ -424,7 +438,7 @@ async def receive_inbound_email(
         raise HTTPException(status_code=404, detail="Unknown forwarding recipient.")
 
     if not attachments:
-        relayed = _maybe_relay_forwarding_verification(user, sender, subject, text_body)
+        relayed = _maybe_relay_forwarding_verification(db, user, sender, subject, text_body)
         if relayed:
             return {
                 "status": "ok",
@@ -463,13 +477,22 @@ async def receive_inbound_email(
     }
 
 
+def _has_setup_video() -> bool:
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    video_candidates = [
+        os.path.join(project_root, "frontend", "public", "tutorials", "gmail-autoforward-setup.webm"),
+        os.path.join(project_root, "frontend", "dist", "tutorials", "gmail-autoforward-setup.webm"),
+    ]
+    return any(os.path.isfile(p) for p in video_candidates)
+
+
 @router.get("/api/inbound/status")
 def get_inbound_status(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Return the user's private forwarding email, ready-to-copy Gmail filter, calendar feed URL & stats."""
+    """Return the user's private forwarding email, honest verification state, calendar link & stats."""
     if not current_user.forwarding_token:
         current_user.forwarding_token = generate_forwarding_token()
         db.commit()
@@ -486,6 +509,8 @@ def get_inbound_status(
     )
     waiting = [p for p in pending_rows if p.status in {"ready", "needs_password", "needs_card"}]
     forwarded_total = sum(1 for p in pending_rows if p.source == "email_forward")
+    ver_status = getattr(current_user, "forwarding_verification_status", None) or "not_started"
+    setup_mode = getattr(current_user, "forwarding_setup_mode", None) or "none"
 
     return {
         "forwarding_address": _format_forwarding_address(current_user.forwarding_token),
@@ -494,8 +519,115 @@ def get_inbound_status(
         "calendar_feed_url": cal_url,
         "waiting_count": len(waiting),
         "forwarded_total": forwarded_total,
+        "has_received_real_forward": forwarded_total > 0,
         "webhook_configured": bool(INBOUND_WEBHOOK_SECRET),
+        "inbound_operational": bool(INBOUND_WEBHOOK_SECRET),
+        "email_delivery_configured": is_email_delivery_configured(),
+        "direct_oauth_available": {"gmail": False, "outlook": False},
+        "verification_status": ver_status,
+        "verification_code": (
+            current_user.forwarding_verification_code
+            if ver_status == "verification_received"
+            else None
+        ),
+        "verification_url": (
+            current_user.forwarding_verification_url
+            if ver_status == "verification_received"
+            else None
+        ),
+        "verification_received_at": (
+            current_user.forwarding_verification_received_at.isoformat()
+            if getattr(current_user, "forwarding_verification_received_at", None)
+            else None
+        ),
+        "verified_at": (
+            current_user.forwarding_verified_at.isoformat()
+            if getattr(current_user, "forwarding_verified_at", None)
+            else None
+        ),
+        "setup_mode": setup_mode,
+        "has_setup_video": _has_setup_video(),
     }
+
+
+@router.post("/api/inbound/verification/start")
+def start_forwarding_verification(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Record that the user initiated automatic forwarding setup (Waiting for verification — NEVER auto-verifies)."""
+    current_status = getattr(current_user, "forwarding_verification_status", "not_started") or "not_started"
+    if current_status == "not_started":
+        current_user.forwarding_verification_status = "waiting"
+    current_user.forwarding_setup_mode = "automatic"
+    db.commit()
+    return {
+        "status": "ok",
+        "verification_status": current_user.forwarding_verification_status,
+        "setup_mode": current_user.forwarding_setup_mode,
+    }
+
+
+@router.post("/api/inbound/verification/confirm")
+def confirm_forwarding_verification(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Confirm address verification ONLY after a genuine provider verification email has been received.
+    Prevents falsely marking an address verified before verification arrives.
+    """
+    current_status = getattr(current_user, "forwarding_verification_status", "not_started") or "not_started"
+    if current_status == "verified":
+        return {"status": "ok", "verification_status": "verified"}
+    if current_status != "verification_received":
+        raise HTTPException(
+            status_code=400,
+            detail="Waiting for verification: we have not received a forwarding verification email from your provider yet.",
+        )
+    current_user.forwarding_verification_status = "verified"
+    current_user.forwarding_verified_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    current_user.forwarding_verification_code = None
+    current_user.forwarding_verification_url = None
+    db.commit()
+    return {
+        "status": "ok",
+        "verification_status": "verified",
+        "verified_at": current_user.forwarding_verified_at.isoformat(),
+    }
+
+
+@router.get("/api/inbound/vcard")
+def download_cardwise_vcard(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Download a compatible RFC 6350 vCard (.vcf) contact for the user's private CardWise forwarding address."""
+    if not current_user.forwarding_token:
+        current_user.forwarding_token = generate_forwarding_token()
+        db.commit()
+        db.refresh(current_user)
+
+    fwd_addr = _format_forwarding_address(current_user.forwarding_token)
+    vcf = "\r\n".join([
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "N:Statements;CardWise;;;",
+        "FN:CardWise Statements",
+        "ORG:CardWise",
+        f"EMAIL;TYPE=INTERNET:{fwd_addr}",
+        "NOTE:Forward your UAE bank credit card statement emails here to review and import them in CardWise.",
+        "END:VCARD",
+        "",
+    ])
+    return Response(
+        content=vcf,
+        media_type="text/vcard; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="CardWise_Statements.vcf"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/api/inbound/rotate-address")
@@ -504,8 +636,14 @@ def rotate_forwarding_address(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Rotate the user's private forwarding token (immediately invalidates the old forwarding & calendar URLs)."""
+    """Rotate the user's private forwarding token (immediately invalidates old forwarding & calendar URLs and resets verification)."""
     current_user.forwarding_token = generate_forwarding_token()
+    current_user.forwarding_verification_status = "not_started"
+    current_user.forwarding_verification_code = None
+    current_user.forwarding_verification_url = None
+    current_user.forwarding_verification_received_at = None
+    current_user.forwarding_verified_at = None
+    current_user.forwarding_setup_mode = "none"
     db.commit()
     db.refresh(current_user)
 
@@ -515,6 +653,7 @@ def rotate_forwarding_address(
         "status": "success",
         "forwarding_address": _format_forwarding_address(current_user.forwarding_token),
         "calendar_feed_url": f"{base_url}/api/calendar/{cal_token}.ics",
+        "verification_status": "not_started",
     }
 
 
@@ -565,12 +704,20 @@ def _ics_escape(text: str) -> str:
     )
 
 
+def _card_minimal_label(card: CreditCard) -> str:
+    bank = (card.bank or "").strip()
+    name = (card.name or "").strip()
+    if bank and name and bank.lower() not in name.lower():
+        return f"{bank} {name}"
+    return name or bank or "Credit Card"
+
+
 @router.get("/api/calendar/{cal_token}.ics")
 def get_private_calendar_feed(cal_token: str, db: Session = Depends(get_db)):
     """
-    Private subscribeable iCalendar (.ics) feed for a user's credit card due dates.
-    Works in Google Calendar, Apple Calendar, and Outlook with ZERO Calendar OAuth.
-    Creates a 7-day advance reminder event for every active card owned by that user.
+    Private subscribeable iCalendar (.ics) feed for a user's active credit card payment due dates.
+    Privacy-safe by default: emits only CardWise Payment Reminder, card nickname/last 4, and due date
+    (no financial amounts or personal info). Automatically omits settled / fully paid obligations.
     """
     users = db.query(User).filter(User.is_active == True, User.forwarding_token.isnot(None)).all()
     matched_user: Optional[User] = None
@@ -588,6 +735,11 @@ def get_private_calendar_feed(cal_token: str, db: Session = Depends(get_db)):
         .order_by(CreditCard.id.asc())
         .all()
     )
+    # Reuse shared payment reconciliation engine so settled obligations are automatically omitted
+    agg = FinancialAggregationService(db=db, user_id=matched_user.id, as_of=uae_today())
+    obs_by_card = {
+        o["card_id"]: o for o in agg.payment_obligations().get("obligations", [])
+    }
 
     now_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     lines = [
@@ -602,20 +754,21 @@ def get_private_calendar_feed(cal_token: str, db: Session = Depends(get_db)):
 
     reminder_days = max(1, min(30, int(matched_user.reminder_days_before or 7)))
     for c in cards:
+        ob = obs_by_card.get(c.id)
+        if ob and ob.get("status") in {"fully_paid", "no_balance_due"}:
+            # Stop reminders for settled obligations
+            continue
+
         due_dt: date = c.statement_due_date or compute_next_due_date(c.payment_due_day)
         reminder_dt = due_dt - timedelta(days=reminder_days)
-        amt = c.statement_total_due if c.statement_total_due is not None else c.statement_current_balance
-        amt_str = f" - AED {amt:,.2f}" if amt is not None and amt > 0 else ""
-        summary = f"{c.name} Payment{amt_str}"
+        card_lbl = _card_minimal_label(c)
+        summary = f"CardWise Payment Reminder - {card_lbl} (ending {c.last4})"
         day_label = "1-day" if reminder_days == 1 else f"{reminder_days}-day"
         desc = (
-            f"CardWise {day_label} advance reminder for {c.name} ({c.bank} *{c.last4}). "
-            f"Payment Due Date: {due_dt.isoformat()}."
+            f"CardWise {day_label} advance reminder for {card_lbl} (ending {c.last4}). "
+            f"Payment Due Date: {due_dt.isoformat()} (UAE time). "
+            f"Open CardWise to review your remaining payment due."
         )
-        if c.statement_total_due is not None:
-            desc += f" Total Payment Due: AED {c.statement_total_due:,.2f}."
-        if c.statement_min_due is not None:
-            desc += f" Minimum Due: AED {c.statement_min_due:,.2f}."
 
         uid = f"cardwise-u{matched_user.id}-c{c.id}-{due_dt.strftime('%Y%m%d')}@cardwise.ae"
         lines.extend([
@@ -645,3 +798,266 @@ def get_private_calendar_feed(cal_token: str, db: Session = Depends(get_db)):
             "Cache-Control": "private, max-age=300",
         },
     )
+
+
+@router.get("/api/calendar/card/{card_id}.ics")
+def download_single_payment_ics(
+    card_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Download a single-payment .ics calendar event for one card (minimal privacy-safe info)."""
+    card = (
+        db.query(CreditCard)
+        .filter(CreditCard.id == card_id, CreditCard.user_id == current_user.id)
+        .first()
+    )
+    if not card:
+        raise HTTPException(status_code=404, detail="Card not found.")
+
+    reminder_days = max(1, min(30, int(current_user.reminder_days_before or 7)))
+    due_dt: date = card.statement_due_date or compute_next_due_date(card.payment_due_day)
+    reminder_dt = due_dt - timedelta(days=reminder_days)
+    card_lbl = _card_minimal_label(card)
+    summary = f"CardWise Payment Reminder - {card_lbl} (ending {card.last4})"
+    desc = (
+        f"CardWise payment reminder for {card_lbl} (ending {card.last4}). "
+        f"Payment Due Date: {due_dt.isoformat()} (UAE time). "
+        f"Note: individual calendar events do not update automatically when your next statement arrives."
+    )
+    now_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    uid = f"cardwise-single-u{current_user.id}-c{card.id}-{due_dt.strftime('%Y%m%d')}@cardwise.ae"
+
+    ics_body = "\r\n".join([
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//CardWise//Single Payment Reminder//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "X-WR-TIMEZONE:Asia/Dubai",
+        "BEGIN:VEVENT",
+        f"UID:{uid}",
+        f"DTSTAMP:{now_stamp}",
+        f"DTSTART;VALUE=DATE:{reminder_dt.strftime('%Y%m%d')}",
+        f"DTEND;VALUE=DATE:{(reminder_dt + timedelta(days=1)).strftime('%Y%m%d')}",
+        f"SUMMARY:{_ics_escape(summary)}",
+        f"DESCRIPTION:{_ics_escape(desc)}",
+        "BEGIN:VALARM",
+        "TRIGGER:-PT0M",
+        "ACTION:DISPLAY",
+        f"DESCRIPTION:{_ics_escape(summary)}",
+        "END:VALARM",
+        "END:VEVENT",
+        "END:VCALENDAR",
+        "",
+    ])
+    safe_fn = re.sub(r"[^A-Za-z0-9_-]", "_", f"cardwise_payment_{card.last4}_{due_dt.isoformat()}")
+    return Response(
+        content=ics_body,
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_fn}.ics"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/api/reminders/status")
+def get_reminders_status(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return payment reminder settings, next scheduled reminder preview, upcoming obligations & delivery readiness."""
+    from ..services.budgets_service import BudgetsRemindersService, mask_email_address
+
+    today_uae = uae_today()
+    agg = FinancialAggregationService(db=db, user_id=current_user.id, as_of=today_uae)
+    obligations = agg.payment_obligations().get("obligations", [])
+    lead_days = max(1, min(30, int(current_user.reminder_days_before or 7)))
+
+    b_svc = BudgetsRemindersService(db=db, user_id=current_user.id, as_of=today_uae)
+    b_prefs = b_svc.get_or_create_prefs()
+    reminders_master = bool(getattr(b_prefs, "reminders_master_enabled", True))
+    try:
+        days_list = sorted({max(1, min(30, int(d))) for d in json.loads(b_prefs.reminder_days_list_json or f"[{lead_days}]")})
+    except Exception:
+        days_list = [lead_days]
+    if not days_list:
+        days_list = [lead_days]
+    max_lead = max(days_list)
+
+    in_app_on = bool(getattr(current_user, "in_app_reminders_enabled", True))
+    email_on = bool(getattr(current_user, "email_reminders_enabled", False))
+    cal_on = bool(getattr(current_user, "calendar_reminders_enabled", False))
+    active_channels = []
+    if reminders_master:
+        if in_app_on:
+            active_channels.append("In-app")
+        if email_on:
+            active_channels.append("Email")
+        if cal_on:
+            active_channels.append("Calendar")
+
+    upcoming_unpaid = []
+    next_preview = None
+    for ob in obligations:
+        if ob.get("status") in {"fully_paid", "no_balance_due"}:
+            continue
+        due_iso = ob["statement_due_date"]
+        rem_date_iso = None
+        if due_iso:
+            try:
+                due_d = date.fromisoformat(due_iso)
+                rem_date_iso = (due_d - timedelta(days=lead_days)).isoformat()
+            except ValueError:
+                pass
+        entry = {
+            "card_id": ob["card_id"],
+            "card_name": ob["card_name"],
+            "bank": ob["bank"],
+            "last4": ob["last4"],
+            "statement_due_date": due_iso,
+            "reminder_date": rem_date_iso,
+            "days_until_due": ob["days_until_due"],
+            "status": ob["status"],
+            "status_label": ob["status_label"],
+            "remaining_statement_due_aed": ob.get("remaining_statement_due_aed", 0.0),
+            "needs_verification": ob["status"] == "past_due_unconfirmed",
+            "within_reminder_window": (
+                ob["days_until_due"] is not None and ob["days_until_due"] <= max_lead
+            ),
+        }
+        upcoming_unpaid.append(entry)
+        if next_preview is None and reminders_master:
+            next_preview = {
+                "card_label": f"{ob['bank']} {ob['card_name']}" if ob.get("bank") and ob["bank"].lower() not in (ob.get("card_name") or "").lower() else (ob.get("card_name") or "Credit Card"),
+                "masked_last4": f"•••• {ob['last4']}",
+                "due_date": due_iso,
+                "reminder_date": rem_date_iso,
+                "status": ob["status"],
+                "status_label": ob["status_label"],
+                "needs_verification": ob["status"] == "past_due_unconfirmed",
+                "channels": active_channels,
+                "note": (
+                    "Payment due date has passed — please confirm whether this statement was paid instead of treating it as a confirmed overdue balance."
+                    if ob["status"] == "past_due_unconfirmed"
+                    else "Reminder stops automatically once payment is reconciled or confirmed."
+                ),
+            }
+
+    return {
+        "as_of_date": today_uae.isoformat(),
+        "timezone": "Asia/Dubai",
+        "reminders_master_enabled": reminders_master,
+        "reminder_days_before": lead_days,
+        "reminder_days_list": days_list,
+        "in_app_reminders_enabled": in_app_on,
+        "email_reminders_enabled": email_on,
+        "calendar_reminders_enabled": cal_on,
+        "preferred_calendar_provider": getattr(current_user, "preferred_calendar_provider", None),
+        "masked_email": mask_email_address(current_user.email),
+        "email_delivery_configured": is_email_delivery_configured(),
+        "active_obligations_count": len(upcoming_unpaid),
+        "next_scheduled_reminder": next_preview,
+        "obligations": upcoming_unpaid,
+    }
+
+
+@router.post("/api/reminders/send-due")
+def dispatch_due_email_reminders(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Send due payment reminder emails for the current user's unsettled obligations within their
+    configured lead window. Respects opt-in preference, stops for settled obligations, and
+    prevents duplicate sends via PaymentReminderLog.
+    """
+    if not getattr(current_user, "email_reminders_enabled", False):
+        return {
+            "status": "skipped",
+            "reason": "Email reminders are turned off in your preferences.",
+            "sent_count": 0,
+            "skipped_duplicate_count": 0,
+            "skipped_settled_count": 0,
+        }
+
+    today_uae = uae_today()
+    lead_days = max(1, min(30, int(current_user.reminder_days_before or 7)))
+    agg = FinancialAggregationService(db=db, user_id=current_user.id, as_of=today_uae)
+    obligations = agg.payment_obligations().get("obligations", [])
+
+    sent_count = 0
+    skipped_dup = 0
+    skipped_settled = 0
+    results = []
+
+    for ob in obligations:
+        if ob.get("status") in {"fully_paid", "no_balance_due"}:
+            skipped_settled += 1
+            continue
+        due_str = ob.get("statement_due_date")
+        days_until = ob.get("days_until_due")
+        if not due_str or days_until is None or days_until > lead_days:
+            continue
+
+        due_dt = date.fromisoformat(due_str)
+        existing_log = (
+            db.query(PaymentReminderLog)
+            .filter(
+                PaymentReminderLog.user_id == current_user.id,
+                PaymentReminderLog.card_id == ob["card_id"],
+                PaymentReminderLog.statement_due_date == due_dt,
+                PaymentReminderLog.channel == "email",
+                PaymentReminderLog.reminder_days_before == lead_days,
+            )
+            .first()
+        )
+        if existing_log:
+            skipped_dup += 1
+            continue
+
+        card_lbl = (
+            f"{ob['bank']} {ob['card_name']}"
+            if ob.get("bank") and ob["bank"].lower() not in (ob.get("card_name") or "").lower()
+            else (ob.get("card_name") or ob.get("bank") or "Credit Card")
+        )
+        delivered, provider = send_payment_reminder_email(
+            to_email=current_user.email,
+            full_name=current_user.full_name or "",
+            card_label=card_lbl,
+            last4=ob.get("last4") or "0000",
+            due_date_str=due_str,
+            days_before=lead_days,
+            status_label=ob.get("status_label") or "Payment due soon",
+        )
+        db.add(
+            PaymentReminderLog(
+                user_id=current_user.id,
+                card_id=ob["card_id"],
+                statement_due_date=due_dt,
+                channel="email",
+                reminder_days_before=lead_days,
+                delivery_status="sent" if delivered else f"dev_logged:{provider}",
+                sent_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            )
+        )
+        sent_count += 1
+        results.append({
+            "card_id": ob["card_id"],
+            "due_date": due_str,
+            "delivered": delivered,
+            "provider": provider,
+        })
+
+    if sent_count:
+        db.commit()
+
+    return {
+        "status": "ok",
+        "email_delivery_configured": is_email_delivery_configured(),
+        "sent_count": sent_count,
+        "skipped_duplicate_count": skipped_dup,
+        "skipped_settled_count": skipped_settled,
+        "results": results,
+    }

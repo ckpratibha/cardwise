@@ -3,7 +3,7 @@ import re
 from typing import List, Dict, Any, Tuple, Optional
 import pdfplumber
 import pypdf
-from .base import ParsedTransaction, parse_flexible_date, parse_currency_amount, compute_transaction_fingerprint
+from .base import ParsedTransaction, parse_flexible_date, parse_currency_amount, compute_transaction_fingerprint, filter_offsetting_contra_pairs
 from .csv_parser import CSVStatementParser
 
 class PasswordRequiredError(Exception):
@@ -39,6 +39,8 @@ UAE_BANK_SIGNATURES = [
     ("Standard Chartered", ["STANDARD CHARTERED", "WWW.SC.COM", "SIMPLY CASH", "SIMPLYCASH"]),
     ("Mashreq", ["MASHREQBANK", "MASHREQ BANK", "MASHREQ.COM", "MASHREQ NEO", "MASHREQ CASHBACK"]),
     ("Ajman Bank", ["AJMAN BANK", "AJMANBANK", "ULTRACASH"]),
+    ("Wio Bank", ["WIO BANK", "WIO.IO", "WIO PERSONAL", "WIO BUSINESS"]),
+    ("ADIB", ["ABU DHABI ISLAMIC BANK", "ADIB.AE", "ADIB COVERED CARD", "ADIB CASHBACK"]),
 ]
 
 
@@ -1269,11 +1271,16 @@ class PDFStatementParser:
                                 original_row={"text_line": line_clean}
                             ))
 
+        # Always exclude consecutive equal-amount same-date Credit+Debit contra pairs
+        # (e.g., Ajman Bank 'SPECIAL DEPOSIT ACCOUNT PROFIT AND BONUS Cr' + 'MURABAHA FINANCE PAYMENT DUE Dr')
+        results, offsetting_pairs_excluded = filter_offsetting_contra_pairs(results)
+
         meta = {
             "format": "pdf",
             "method": method_used,
             "total_pages": total_pages,
             "total_rows_parsed": len(results),
+            "offsetting_pairs_excluded": offsetting_pairs_excluded,
             "column_mapping": best_col_map,
             "headers": detected_headers,
             "raw_rows": combined_data_rows[:250],

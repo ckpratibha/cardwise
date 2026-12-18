@@ -1,5 +1,6 @@
 import React from 'react';
 import { CalendarClock, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { formatAed } from '../utils/dateRange';
 
 function formatDueDateDisplay(isoDate) {
   if (!isoDate) return 'Not set';
@@ -24,7 +25,7 @@ function getDaysUntilDue(isoDate) {
   return Math.round((dueMidnight - todayMidnight) / (1000 * 60 * 60 * 24));
 }
 
-export default function CardDueBanner({ card, compact = false }) {
+export default function CardDueBanner({ card, compact = false, hideAmounts = false }) {
   const dueDate = card?.next_due_date || card?.statement_due_date || null;
   const amountDue =
     card?.amount_due_to_avoid_interest !== undefined && card?.amount_due_to_avoid_interest !== null
@@ -70,7 +71,7 @@ export default function CardDueBanner({ card, compact = false }) {
   return (
     <div
       className={`w-full rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 ${borderAccent} ${
-        compact ? 'w-80' : ''
+        compact ? 'max-w-[320px]' : ''
       }`}
     >
       {/* Left: Payment Due Date */}
@@ -104,11 +105,11 @@ export default function CardDueBanner({ card, compact = false }) {
           <span>Total Payment Due</span>
         </span>
         <span className="text-xs font-mono font-black text-white block mt-0.5">
-          AED {amountDue.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+          {formatAed(amountDue, hideAmounts)}
         </span>
         {minDue !== null && minDue !== undefined && minDue > 0 && (
           <span className="text-[9px] text-slate-400 font-mono block">
-            Min: AED {Number(minDue).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+            Min: {formatAed(minDue, hideAmounts)}
           </span>
         )}
       </div>

@@ -19,6 +19,61 @@ from . import config
 logger = logging.getLogger("cardwise.mailer")
 
 
+def is_email_delivery_configured() -> bool:
+    """Return True only when a real transactional email provider (Brevo, Resend, or SMTP) is configured."""
+    return bool(config.BREVO_API_KEY or config.RESEND_API_KEY or config.SMTP_HOST)
+
+
+def send_payment_reminder_email(
+    to_email: str,
+    full_name: str,
+    card_label: str,
+    last4: str,
+    due_date_str: str,
+    days_before: int,
+    status_label: str = "Payment due soon",
+) -> Tuple[bool, str]:
+    """Send a privacy-safe payment due reminder email (no financial amounts included by default)."""
+    greeting = f"Hi {full_name}," if full_name else "Hi,"
+    subject = f"CardWise Payment Reminder — {card_label} ending {last4}"
+    day_phrase = "1 day" if days_before == 1 else f"{days_before} days"
+
+    text_body = (
+        f"{greeting}\n\n"
+        f"This is your {day_phrase} advance payment reminder from CardWise.\n\n"
+        f"Card: {card_label} (ending {last4})\n"
+        f"Payment Due Date: {due_date_str} (UAE time)\n"
+        f"Current Status: {status_label}\n\n"
+        "Open CardWise to review your remaining payment due and mark it as paid once settled.\n"
+        "You can change or pause email reminders anytime in CardWise > Rules & Budgets > Payment Reminders.\n\n"
+        "— CardWise\n"
+    )
+    html_body = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; background: #0f172a; color: #e2e8f0; border-radius: 16px;">
+      <h2 style="margin: 0 0 12px; color: #ffffff;">CardWise Payment Reminder</h2>
+      <p style="font-size: 14px; line-height: 1.6; color: #cbd5e1;">{greeting}</p>
+      <p style="font-size: 14px; line-height: 1.6; color: #cbd5e1;">
+        Your credit card payment due date is approaching ({day_phrase} advance reminder):
+      </p>
+      <div style="margin: 16px 0; padding: 14px 18px; background: #1e293b; border-radius: 12px; border: 1px solid #334155;">
+        <p style="margin: 0 0 6px; font-size: 15px; font-weight: 700; color: #ffffff;">{card_label} (ending {last4})</p>
+        <p style="margin: 0 0 4px; font-size: 13px; color: #94a3b8;">Due date: <strong style="color: #fbbf24;">{due_date_str}</strong> (UAE time)</p>
+        <p style="margin: 0; font-size: 13px; color: #94a3b8;">Status: {status_label}</p>
+      </div>
+      <p style="font-size: 13px; color: #94a3b8;">
+        For your privacy, exact statement amounts are hidden in reminder emails. Sign in to CardWise to check your balance or confirm payment.
+      </p>
+    </div>
+    """.strip()
+    return send_transactional_email(
+        to_email=to_email,
+        subject=subject,
+        text_body=text_body,
+        html_body=html_body,
+        dev_log_hint=f"{card_label} *{last4} due {due_date_str}",
+    )
+
+
 def send_transactional_email(
     to_email: str,
     subject: str,

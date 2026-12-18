@@ -3,7 +3,7 @@ import re
 from datetime import datetime, date
 from typing import List, Dict, Any, Tuple
 import openpyxl
-from .base import ParsedTransaction, parse_flexible_date, parse_currency_amount, compute_transaction_fingerprint
+from .base import ParsedTransaction, parse_flexible_date, parse_currency_amount, compute_transaction_fingerprint, filter_offsetting_contra_pairs
 from .csv_parser import CSVStatementParser
 
 class ExcelStatementParser:
@@ -136,6 +136,8 @@ class ExcelStatementParser:
                 original_row={detected_headers[i]: str(row[i] or "") for i in range(min(len(detected_headers), len(row)))}
             ))
 
+        results, offsetting_pairs_excluded = filter_offsetting_contra_pairs(results)
+
         meta = {
             "format": "xlsx",
             "sheet_name": sheet.title,
@@ -143,6 +145,7 @@ class ExcelStatementParser:
             "headers": detected_headers,
             "column_mapping": col_map,
             "total_rows_parsed": len(results),
+            "offsetting_pairs_excluded": offsetting_pairs_excluded,
         }
 
         return results, meta

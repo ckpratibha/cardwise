@@ -116,6 +116,69 @@ DEFAULT_CATEGORIES = [
         "is_system": True,
     },
     {
+        "name": "Insurance",
+        "color": "#0ea5e9", # Sky
+        "icon": "Shield",
+        "monthly_budget": 0.0,
+        "is_system": True,
+    },
+    {
+        "name": "Government Services",
+        "color": "#4f46e5", # Indigo Dark
+        "icon": "Landmark",
+        "monthly_budget": 0.0,
+        "is_system": True,
+    },
+    {
+        "name": "Rent & Housing",
+        "color": "#0d9488", # Teal
+        "icon": "Home",
+        "monthly_budget": 0.0,
+        "is_system": True,
+    },
+    {
+        "name": "Vehicle Maintenance",
+        "color": "#ea580c", # Orange Dark
+        "icon": "Wrench",
+        "monthly_budget": 0.0,
+        "is_system": True,
+    },
+    {
+        "name": "Salik & Parking",
+        "color": "#0891b2", # Cyan Dark
+        "icon": "Car",
+        "monthly_budget": 0.0,
+        "is_system": True,
+    },
+    {
+        "name": "Telecommunications",
+        "color": "#7c3aed", # Violet
+        "icon": "Wifi",
+        "monthly_budget": 0.0,
+        "is_system": True,
+    },
+    {
+        "name": "Remittances",
+        "color": "#16a34a", # Green
+        "icon": "Send",
+        "monthly_budget": 0.0,
+        "is_system": True,
+    },
+    {
+        "name": "Buy Now Pay Later",
+        "color": "#db2777", # Pink
+        "icon": "Layers",
+        "monthly_budget": 0.0,
+        "is_system": True,
+    },
+    {
+        "name": "Annual Payments",
+        "color": "#d97706", # Amber
+        "icon": "Calendar",
+        "monthly_budget": 0.0,
+        "is_system": True,
+    },
+    {
         "name": "Other",
         "color": "#94a3b8", # Gray
         "icon": "Tag",

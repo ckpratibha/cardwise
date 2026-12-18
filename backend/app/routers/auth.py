@@ -77,6 +77,10 @@ def _serialize_user(user: User) -> UserResponse:
         plan_tier=user.plan_tier or "free",
         subscription_status=user.subscription_status or "active",
         reminder_days_before=int(user.reminder_days_before or 7),
+        in_app_reminders_enabled=bool(getattr(user, "in_app_reminders_enabled", True)),
+        email_reminders_enabled=bool(getattr(user, "email_reminders_enabled", False)),
+        calendar_reminders_enabled=bool(getattr(user, "calendar_reminders_enabled", False)),
+        preferred_calendar_provider=getattr(user, "preferred_calendar_provider", None),
         is_admin=is_admin_flag,
         created_at=user.created_at,
     )
@@ -165,7 +169,17 @@ def update_preferences(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    current_user.reminder_days_before = int(body.reminder_days_before)
+    if body.reminder_days_before is not None:
+        current_user.reminder_days_before = int(body.reminder_days_before)
+    if body.in_app_reminders_enabled is not None:
+        current_user.in_app_reminders_enabled = bool(body.in_app_reminders_enabled)
+    if body.email_reminders_enabled is not None:
+        current_user.email_reminders_enabled = bool(body.email_reminders_enabled)
+    if body.calendar_reminders_enabled is not None:
+        current_user.calendar_reminders_enabled = bool(body.calendar_reminders_enabled)
+    if body.preferred_calendar_provider is not None:
+        prov = body.preferred_calendar_provider.strip().lower()
+        current_user.preferred_calendar_provider = prov if prov in {"google", "apple", "outlook"} else None
     db.commit()
     db.refresh(current_user)
     return _serialize_user(current_user)

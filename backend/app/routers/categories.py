@@ -199,6 +199,7 @@ def update_category(
 @router.delete("/{cat_id}")
 def delete_category(
     cat_id: int,
+    reassign_to_category_id: int = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -215,13 +216,37 @@ def delete_category(
     if cat.is_system or cat.user_id is None:
         raise HTTPException(status_code=400, detail="System default categories cannot be deleted")
 
-    other_cat = db.query(Category).filter(Category.user_id.is_(None), Category.name == "Other").first()
-    other_id = other_cat.id if other_cat else None
-    db.query(Transaction).filter(
-        Transaction.user_id == current_user.id,
-        Transaction.category_id == cat_id,
-    ).update({"category_id": other_id})
+    target_id = None
+    if reassign_to_category_id is not None and reassign_to_category_id != cat_id:
+        target_cat = (
+            db.query(Category)
+            .filter(
+                Category.id == reassign_to_category_id,
+                or_(Category.user_id.is_(None), Category.user_id == current_user.id),
+            )
+            .first()
+        )
+        if not target_cat:
+            raise HTTPException(status_code=400, detail="Target reassignment category not found")
+        target_id = target_cat.id
+    else:
+        other_cat = db.query(Category).filter(Category.user_id.is_(None), Category.name == "Other").first()
+        target_id = other_cat.id if other_cat else None
+
+    reassigned_count = (
+        db.query(Transaction)
+        .filter(
+            Transaction.user_id == current_user.id,
+            Transaction.category_id == cat_id,
+        )
+        .update({"category_id": target_id})
+    )
 
     db.delete(cat)
     db.commit()
-    return {"status": "success", "message": f"Category {cat.name} deleted"}
+    return {
+        "status": "success",
+        "message": f"Category {cat.name} deleted",
+        "reassigned_transactions_count": reassigned_count,
+        "reassigned_to_category_id": target_id,
+    }

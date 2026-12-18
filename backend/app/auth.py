@@ -106,3 +106,16 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
             detail="User account not found or deactivated.",
         )
     return user
+
+
+def require_admin(current_user: User = Depends(get_current_user)) -> User:
+    from . import config as _cfg
+    is_admin = bool(getattr(current_user, "is_admin", False)) or (
+        (current_user.email or "").strip().lower() in _cfg.ADMIN_EMAILS
+    )
+    if not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator permission is required.",
+        )
+    return current_user
